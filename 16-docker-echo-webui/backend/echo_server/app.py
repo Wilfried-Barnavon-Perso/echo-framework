@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Sovereign FastAPI/ASGI Application
 author: Wilfried BARNAVON
-version: 7.0.0.1
-description: Point d'entrée ASGI souverain echo_server (lifespan, sondes, HostRuntime, statiques, routeurs SD3.2a, Étage 3).
+version: 7.0.0.2
+description: Point d'entrée ASGI souverain echo_server (lifespan, scheduler, HostRuntime, statiques, 18 routeurs /api/v1/* et 19 montages /echo/v1/*, Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-10 — Montage des 14 routeurs SD3.2b, echo_mount (18 routeurs /echo/v1/*, echo_audio, inférence, WS /ws/edge-embed), démarrage scheduler_worker_loop et alignement signature _emit_wm_event.
 # 7.0.0.1: Lot V7-09 — Création de app.py (lifespan WAL, GET|HEAD /health, /api/version, /api/config, HostRuntime, routeurs auths/sessions/mfa/users).
 
 from __future__ import annotations
@@ -36,7 +37,11 @@ from echo_host_store import (  # noqa: E402
     resolve_upload_dir,
 )
 import echo_http  # noqa: E402
-from echo_scheduler import RecurrenceEvaluationTimeout, resolve_model_defaults  # noqa: E402
+from echo_scheduler import (  # noqa: E402
+    RecurrenceEvaluationTimeout,
+    resolve_model_defaults,
+    scheduler_worker_loop,
+)
 from echo_turn_engine import get_turn_registry, run_chat_completion_internal  # noqa: E402
 from echo_window_manager import get_window_manager  # noqa: E402
 
@@ -52,9 +57,29 @@ from echo_server.auth import (  # noqa: E402
 from echo_server.config import build_public_config, initialize_runtime_config  # noqa: E402
 from echo_server.constants import ERROR_MESSAGES  # noqa: E402
 from echo_server.echo.storage import EchoStorageProvider  # noqa: E402
+from echo_server.echo_mount import mount_echo_and_inference_routes  # noqa: E402
 from echo_server.middlewares import CORSStaticFiles, SPAStaticFiles, install_middlewares  # noqa: E402
 from echo_server.models_registry import get_all_models  # noqa: E402
-from echo_server.routers import auths_router, mfa_router, sessions_router, users_router  # noqa: E402
+from echo_server.routers import (  # noqa: E402
+    audio_router,
+    auths_router,
+    automations_router,
+    calendars_router,
+    chats_router,
+    configs_router,
+    files_router,
+    folders_router,
+    functions_router,
+    mfa_router,
+    notifications_router,
+    prompts_router,
+    search_router,
+    sessions_router,
+    tasks_router,
+    tools_router,
+    users_router,
+    utils_router,
+)
 from echo_server.telemetry_otel import setup_otel  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -77,10 +102,13 @@ async def _decode_and_validate_runtime_token(token: str) -> dict[str, Any] | Non
 
 async def _emit_wm_event(event_type: str, data: Any, room: str | None = None, **kwargs: Any) -> None:
     wm = get_window_manager()
+    owner_uid = str(kwargs.get("user_id") or "")
+    payload = data if (event_type == "events" and isinstance(data, dict)) else {"type": event_type, "data": data}
     if room:
-        await wm.broadcast_to_chat(room, event_type, data)
-    elif hasattr(wm, "broadcast"):
-        await wm.broadcast(event_type, data)
+        chat_id = room[5:] if room.startswith("chat:") else room
+        await wm.broadcast_to_chat(owner_uid, chat_id, payload)
+    else:
+        await wm.broadcast(owner_uid, payload)
 
 
 async def _has_active_tasks_adapter(redis_or_chat_id: Any, chat_id: str | None = None) -> bool:
@@ -150,11 +178,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     register_core_host_runtime(app)
     setup_otel(app)
 
+    scheduler_task: asyncio.Task[Any] | None = None
+    if os.getenv("ECHO_DISABLE_SCHEDULER", "").strip().lower() not in ("1", "true", "yes"):
+        scheduler_task = asyncio.create_task(scheduler_worker_loop(app))
+    app.state.scheduler_worker_loop = scheduler_task
+
     app.state.startup_complete = True
     try:
         yield
     finally:
         app.state.startup_complete = False
+        if scheduler_task is not None and not scheduler_task.done():
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except (asyncio.CancelledError, Exception):
+                pass
         close_fn = getattr(echo_http, "close_internal_http_clients", None)
         if callable(close_fn):
             try:
@@ -299,6 +338,21 @@ def create_app(*, static_dir: Path | None = None, frontend_dir: Path | None = No
     application.include_router(sessions_router, prefix="/api/v1/auths/sessions", tags=["sessions"])
     application.include_router(mfa_router, prefix="/api/v1/auths/mfa", tags=["mfa"])
     application.include_router(users_router, prefix="/api/v1/users", tags=["users"])
+    application.include_router(chats_router, prefix="/api/v1/chats", tags=["chats"])
+    application.include_router(files_router, prefix="/api/v1/files", tags=["files"])
+    application.include_router(folders_router, prefix="/api/v1/folders", tags=["folders"])
+    application.include_router(prompts_router, prefix="/api/v1/prompts", tags=["prompts"])
+    application.include_router(tools_router, prefix="/api/v1/tools", tags=["tools"])
+    application.include_router(functions_router, prefix="/api/v1/functions", tags=["functions"])
+    application.include_router(configs_router, prefix="/api/v1/configs", tags=["configs"])
+    application.include_router(automations_router, prefix="/api/v1/automations", tags=["automations"])
+    application.include_router(calendars_router, prefix="/api/v1/calendars", tags=["calendars"])
+    application.include_router(notifications_router, prefix="/api/v1/notifications", tags=["notifications"])
+    application.include_router(search_router, prefix="/api/v1/search", tags=["search"])
+    application.include_router(tasks_router, prefix="/api/v1/tasks", tags=["tasks"])
+    application.include_router(audio_router, prefix="/api/v1/audio", tags=["audio"])
+    application.include_router(utils_router, prefix="/api/v1/utils", tags=["utils"])
+    mount_echo_and_inference_routes(application)
     _mount_static_dirs(application, static_dir=static_dir, frontend_dir=frontend_dir)
     return application
 

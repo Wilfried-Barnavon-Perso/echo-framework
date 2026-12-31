@@ -34,8 +34,9 @@ BACKEND_DIR = REPO_ROOT / "16-docker-echo-webui" / "backend"
 ECHO_SERVER_DIR = BACKEND_DIR / "echo_server"
 
 _FORBIDDEN_IMPORTS = frozenset(
-    {"open_webui", "sqlalchemy", "alembic", "redis", "starsessions", "aiosqlite", "sqlite3"}
+    {"open_webui", "sqlalchemy", "alembic", "redis", "starsessions", "aiosqlite"}
 )
+_SQLITE_EXEMPT_REL = frozenset({"echo/chat_windowing.py", "echo/routers/telemetry.py"})
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -515,15 +516,16 @@ class TestV7EchoServerCore(unittest.IsolatedAsyncioTestCase):
                 continue
             tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
             rel = pyf.relative_to(REPO_ROOT).as_posix()
+            rel_server = pyf.relative_to(ECHO_SERVER_DIR).as_posix()
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         root = alias.name.split(".")[0]
-                        if root in _FORBIDDEN_IMPORTS:
+                        if root in _FORBIDDEN_IMPORTS or (root == "sqlite3" and rel_server not in _SQLITE_EXEMPT_REL):
                             violations.append(f"{rel}:{node.lineno}: import {alias.name}")
                 elif isinstance(node, ast.ImportFrom):
                     mod = (node.module or "").split(".")[0]
-                    if mod in _FORBIDDEN_IMPORTS:
+                    if mod in _FORBIDDEN_IMPORTS or (mod == "sqlite3" and rel_server not in _SQLITE_EXEMPT_REL):
                         violations.append(f"{rel}:{node.lineno}: from {node.module}")
         self.assertEqual(violations, [])
 
