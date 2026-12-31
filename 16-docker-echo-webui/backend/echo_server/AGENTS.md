@@ -38,7 +38,7 @@
 - `routers/sessions.py` (`v7.0.0.1`) : `8` routes PKCE loopback.
 - `routers/mfa.py` (`v7.0.0.1`) : `8` routes TOTP/recovery.
 - `routers/users.py` (`v7.0.0.1`) : `29` routes utilisateurs (sans `groups`).
-- `routers/chats.py` (`v7.0.0.1`) : `56` routes chats/views/params/resolve/unarchive.
+- `routers/chats.py` (`v7.0.0.2`) : `56` routes chats/views/params/resolve/unarchive (setters SQL `pinned`/`archived`/`folder_id`).
 - `routers/files.py` (`v7.0.0.1`) : `17` routes fichiers + `office-preview` + streaming.
 - `routers/folders.py` (`v7.0.0.1`) : `11` routes dossiers (`403` `share_mode`, `stop_item_tasks`).
 - `routers/prompts.py` (`v7.0.0.1`) : `15` routes prompts/history.

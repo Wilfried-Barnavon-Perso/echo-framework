@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Chats Router (/api/v1/chats)
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Routes REST minces de gestion des conversations, vues bornées, partages, clones/forks et approbation d'outils (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-12 (fix(v7-contract)) — Persistance SQL directe des colonnes pinned, archived et folder_id via HostChats.
 # 7.0.0.1: Lot V7-10 — Création du routeur chats.py (SD3.2b) sans SQL brut ni dépendance Open WebUI.
 
 from __future__ import annotations
@@ -70,16 +71,6 @@ def _extract_tags(rec: Any) -> list[dict[str, str]]:
         if name:
             out.append({"id": HostTags.normalize_tag_id(name), "name": name})
     return out
-
-
-async def _set_chat_flag(chat_id: str, user: Any, key: str, value: Any) -> dict[str, Any]:
-    existing = await require_chat_access(chat_id, user, permission="write")
-    chat_data = copy.deepcopy(getattr(existing, "chat", None) or {})
-    meta = copy.deepcopy(getattr(existing, "meta", None) or {})
-    chat_data[key] = value
-    meta[key] = value
-    updated = await HostChats.update_chat_by_id(chat_id, chat_data, meta=meta)
-    return dump_record(updated or existing)
 
 
 @router.get("/")
@@ -266,7 +257,7 @@ async def get_archived_chat_count(user: Any = Depends(get_verified_user)) -> int
 async def archive_all_chats(user: Any = Depends(get_verified_user)) -> bool:
     rows = await HostChats.get_chat_list_by_user_id(str(user.id), include_archived=False, limit=5000)
     for r in rows:
-        await _set_chat_flag(str(r.id), user, "archived", True)
+        await HostChats.set_chat_archived_by_id(str(r.id), True)
     return True
 
 
@@ -274,7 +265,7 @@ async def archive_all_chats(user: Any = Depends(get_verified_user)) -> bool:
 async def unarchive_all_chats(user: Any = Depends(get_verified_user)) -> bool:
     rows = await HostChats.get_archived_chats_by_user_id(str(user.id), skip=0, limit=5000)
     for r in rows:
-        await _set_chat_flag(str(r.id), user, "archived", False)
+        await HostChats.set_chat_archived_by_id(str(r.id), False)
     return True
 
 
@@ -474,8 +465,9 @@ async def get_chat_pinned_status_by_id(id: str, user: Any = Depends(get_verified
 @router.post("/{id}/pin")
 async def toggle_chat_pin_by_id(id: str, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
     chat = await require_chat_access(id, user, permission="write")
-    current = bool(getattr(chat, "pinned", False)) or bool((getattr(chat, "meta", None) or {}).get("pinned", False))
-    return await _set_chat_flag(id, user, "pinned", not current)
+    current = bool(getattr(chat, "pinned", False))
+    updated = await HostChats.set_chat_pinned_by_id(id, not current)
+    return dump_record(updated or chat)
 
 
 @router.post("/{id}/fork")
@@ -520,8 +512,9 @@ async def clone_shared_chat_by_id(
 @router.post("/{id}/archive")
 async def toggle_chat_archive_by_id(id: str, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
     chat = await require_chat_access(id, user, permission="write")
-    current = bool(getattr(chat, "archived", False)) or bool((getattr(chat, "meta", None) or {}).get("archived", False))
-    return await _set_chat_flag(id, user, "archived", not current)
+    current = bool(getattr(chat, "archived", False))
+    updated = await HostChats.set_chat_archived_by_id(id, not current)
+    return dump_record(updated or chat)
 
 
 @router.get("/{id}/share")
@@ -567,8 +560,9 @@ async def update_chat_folder_id_by_id(
     form_data: dict[str, Any],
     user: Any = Depends(get_verified_user),
 ) -> dict[str, Any]:
-    folder_id = form_data.get("folder_id")
-    return await _set_chat_flag(id, user, "folder_id", folder_id)
+    existing = await require_chat_access(id, user, permission="write")
+    updated = await HostChats.update_chat_folder_id_by_id(id, form_data.get("folder_id"))
+    return dump_record(updated or existing)
 
 
 @router.get("/{id}/tags")

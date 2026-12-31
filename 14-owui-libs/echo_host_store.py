@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 7.0.0.6
+version: 7.0.0.7
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.7: Lot V7-12 (fix(v7-contract)) — Ajout des setters SQL atomiques HostChats (set_chat_pinned_by_id, set_chat_archived_by_id, update_chat_folder_id_by_id).
 # 7.0.0.6: Lot V7-10 (fix(v7-contract)) — Ajout de la fonction publique backup_webui_db(dest_path, db_path=None) pour GET /api/v1/utils/db/download sans import sqlite3 dans echo_server/.
 # 7.0.0.5: Lot V7-08b — Import SSOT NS_PER_SECOND depuis echo_constants, alignement HostRuntime.link_existing_file_to_chat sur EchoStorageProvider (orig_name, mime, message_id) et façades sync publiques get_user_by_email_sync / get_chat_metadata_by_id_sync.
 # 7.0.0.4: Lot V7-03 — Compléments Clean Room HostCalendars/HostCalendarEvents/HostCalendarEventAttendees, HostAutomations (+5 méthodes scheduler)/HostAutomationRuns, HostFolders (13 méthodes), HostChatMessages (CRUD), HostChats (restore_lazy_message_fields, EBKP1, insert_chat_files, search_workspace), HostModels/HostFunctions/HostTools (Fernet valves, user_valves, history) et HostRuntime.link_existing_file_to_chat.
 # 7.0.0.3: Lot V7-02 — Nouveaux DAOs Clean Room (HostApiKeys, HostAuthSessions, HostOAuthSessions Fernet, HostFiles 20 méthodes, HostChatViews + élagage legacy, HostSharedChats, HostPrompts + prompt_history, HostNotifications curseur ns/channel.*) et compléments HostConfig/HostUsers (cascade défensive multi-schémas)/HostAuths (Argon2+bcrypt, CWE-208, MFA CAS)/HostAccessGrants.
-# 7.0.0.1: Lot V7-01 — DDL souverain webui.db (ensure_webui_db_schema 29 tables, PRAGMAs WAL harmonisés + UDF like Unicode, migrations ALTER TABLE + backfill timer_at, 4 index ix_file_*, sans destruction des tables V6 héritées).
 
 from __future__ import annotations
 
@@ -7959,6 +7959,45 @@ class HostChats:
         meta: Optional[dict[str, Any]] = None,
     ) -> Optional[HostRecord]:
         return await asyncio.to_thread(cls._update_chat_by_id_sync, chat_id, chat, title, meta)
+
+    @staticmethod
+    def _set_chat_column_sync(chat_id: str, column: str, value: Any) -> Optional[HostRecord]:
+        if not chat_id or column not in ("pinned", "archived", "folder_id"):
+            return None
+        now_sec = int(time.time())
+        with open_webui_db(readonly=False) as conn:
+            if not _table_exists(conn, "chat"):
+                return None
+            if column not in _table_columns(conn, "chat"):
+                return None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    f'UPDATE chat SET "{column}" = ?, updated_at = ? WHERE id = ?',
+                    (value, now_sec, chat_id),
+                )
+                if cur.rowcount == 0:
+                    conn.rollback()
+                    return None
+                updated_row = conn.execute("SELECT * FROM chat WHERE id = ? LIMIT 1", (chat_id,)).fetchone()
+                rec = _assemble_chat_with_history(conn, updated_row) if updated_row is not None else None
+                conn.commit()
+                return rec
+            except Exception:
+                conn.rollback()
+                raise
+
+    @classmethod
+    async def set_chat_pinned_by_id(cls, chat_id: str, pinned: bool) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._set_chat_column_sync, chat_id, "pinned", 1 if pinned else 0)
+
+    @classmethod
+    async def set_chat_archived_by_id(cls, chat_id: str, archived: bool) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._set_chat_column_sync, chat_id, "archived", 1 if archived else 0)
+
+    @classmethod
+    async def update_chat_folder_id_by_id(cls, chat_id: str, folder_id: Optional[str]) -> Optional[HostRecord]:
+        return await asyncio.to_thread(cls._set_chat_column_sync, chat_id, "folder_id", folder_id or None)
 
     @staticmethod
     def _insert_chat_files_sync(

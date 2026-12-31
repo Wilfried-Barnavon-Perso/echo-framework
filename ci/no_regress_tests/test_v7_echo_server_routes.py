@@ -453,6 +453,56 @@ class TestV7EchoServerRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owui_violations, [])
         self.assertEqual(sqlite_violations, [])
 
+    async def test_08_chat_pinned_archived_folder_sql_persistence(self) -> None:
+        async with await self._boot_client() as client:
+            _, hdr = await self._signup(client, "sqlflags@echo.local", "SqlFlags")
+            r_chat = await client.post(
+                "/api/v1/chats/new",
+                json={"chat": {"title": "SQL Flag Chat", "history": {"messages": {}}}},
+                headers=hdr,
+            )
+            self.assertEqual(r_chat.status_code, 200, r_chat.text)
+            cid = r_chat.json()["id"]
+
+            # Pin / Unpin SQL persistence
+            self.assertEqual((await client.post(f"/api/v1/chats/{cid}/pin", headers=hdr)).status_code, 200)
+            self.assertTrue((await client.get(f"/api/v1/chats/{cid}/pinned", headers=hdr)).json())
+            pinned_ids = [c["id"] for c in (await client.get("/api/v1/chats/pinned", headers=hdr)).json()]
+            self.assertIn(cid, pinned_ids)
+            default_ids = [c["id"] for c in (await client.get("/api/v1/chats/", headers=hdr)).json()]
+            self.assertNotIn(cid, default_ids)
+            self.assertEqual((await client.post(f"/api/v1/chats/{cid}/pin", headers=hdr)).status_code, 200)
+            self.assertFalse((await client.get(f"/api/v1/chats/{cid}/pinned", headers=hdr)).json())
+            pinned_ids_after = [c["id"] for c in (await client.get("/api/v1/chats/pinned", headers=hdr)).json()]
+            self.assertNotIn(cid, pinned_ids_after)
+
+            # Archive / Unarchive all SQL persistence
+            self.assertEqual((await client.post(f"/api/v1/chats/{cid}/archive", headers=hdr)).status_code, 200)
+            archived_ids = [c["id"] for c in (await client.get("/api/v1/chats/archived", headers=hdr)).json()]
+            self.assertIn(cid, archived_ids)
+            self.assertEqual((await client.get("/api/v1/chats/archived/count", headers=hdr)).json(), 1)
+            default_ids_arch = [c["id"] for c in (await client.get("/api/v1/chats/", headers=hdr)).json()]
+            self.assertNotIn(cid, default_ids_arch)
+            self.assertEqual((await client.post("/api/v1/chats/unarchive/all", headers=hdr)).status_code, 200)
+            self.assertEqual((await client.get("/api/v1/chats/archived/count", headers=hdr)).json(), 0)
+
+            # Folder attach / detach SQL persistence
+            r_folder = await client.post("/api/v1/folders/", json={"name": "SQLFolder"}, headers=hdr)
+            self.assertEqual(r_folder.status_code, 200, r_folder.text)
+            fid = r_folder.json()["id"]
+            r_move = await client.post(f"/api/v1/chats/{cid}/folder", json={"folder_id": fid}, headers=hdr)
+            self.assertEqual(r_move.status_code, 200, r_move.text)
+            folder_chat_ids = [c["id"] for c in (await client.get(f"/api/v1/chats/folder/{fid}", headers=hdr)).json()]
+            self.assertIn(cid, folder_chat_ids)
+            self.assertEqual(
+                (await client.post(f"/api/v1/chats/{cid}/folder", json={"folder_id": None}, headers=hdr)).status_code,
+                200,
+            )
+            folder_chat_ids_after = [
+                c["id"] for c in (await client.get(f"/api/v1/chats/folder/{fid}", headers=hdr)).json()
+            ]
+            self.assertNotIn(cid, folder_chat_ids_after)
+
 
 if __name__ == "__main__":
     unittest.main()
