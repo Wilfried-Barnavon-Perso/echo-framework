@@ -55,6 +55,7 @@ node_modules/
 .svelte-kit/
 .vite/
 16-docker-echo-webui/build/
+16-docker-echo-webui/v7_ui/build/
 
 # ECHO Desktop Agent (FFmpeg embarqué généré au build)
 29-desktop-agent/internal/ffmpegbin/ffmpeg.exe.gz

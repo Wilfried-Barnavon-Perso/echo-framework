@@ -1,0 +1,154 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<link rel="icon" type="image/png" href="/static/favicon.png" />
+		<link rel="shortcut icon" href="/static/favicon.ico" />
+		<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+		<link rel="manifest" href="/manifest.json" />
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+		/>
+		<meta name="theme-color" content="#171717" />
+		<meta name="robots" content="noindex,nofollow" />
+		<link rel="stylesheet" href="/static/custom.css" />
+		<title>ECHO-UI</title>
+		<script>
+			(() => {
+				document.documentElement.classList.toggle(
+					'native-scrollbars',
+					/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+						(/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+				);
+
+				const metaThemeColorTag = document.querySelector('meta[name="theme-color"]');
+				const prefersDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches;
+				const stored = localStorage?.theme;
+				const theme =
+					stored === 'light' || stored === 'dark' || stored === 'oled-dark' || stored === 'system'
+						? stored
+						: 'system';
+				localStorage.theme = theme;
+
+				const setOledVars = (enabled) => {
+					const root = document.documentElement.style;
+					if (enabled) {
+						root.setProperty('--color-gray-800', '#101010');
+						root.setProperty('--color-gray-850', '#050505');
+						root.setProperty('--color-gray-900', '#000000');
+						root.setProperty('--color-gray-950', '#000000');
+					} else {
+						root.removeProperty('--color-gray-800');
+						root.removeProperty('--color-gray-850');
+						root.removeProperty('--color-gray-900');
+						root.removeProperty('--color-gray-950');
+					}
+				};
+
+				const isDark = theme === 'system' ? prefersDarkTheme : theme !== 'light';
+				document.documentElement.classList.add(isDark ? 'dark' : 'light');
+				setOledVars(theme === 'oled-dark');
+				metaThemeColorTag?.setAttribute(
+					'content',
+					theme === 'oled-dark' ? '#000000' : isDark ? '#171717' : '#ffffff'
+				);
+
+				const preload = document.createElement('link');
+				preload.rel = 'preload';
+				preload.as = 'image';
+				preload.href = '/static/splash.png';
+				preload.setAttribute('fetchpriority', 'high');
+				document.head.appendChild(preload);
+
+				const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+				const onSystemChange = (e) => {
+					if (localStorage.theme !== 'system') return;
+					document.documentElement.classList.toggle('dark', e.matches);
+					document.documentElement.classList.toggle('light', !e.matches);
+					metaThemeColorTag?.setAttribute('content', e.matches ? '#171717' : '#ffffff');
+				};
+				if (mediaQuery.addEventListener) {
+					mediaQuery.addEventListener('change', onSystemChange);
+				}
+
+				const reducedMotion =
+					window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+				window.__echoSplashShownAt = Date.now();
+
+				if (!reducedMotion) {
+					const splashAudio = new Audio('/audio/echo-reveal.mp3');
+					splashAudio.preload = 'auto';
+					let active = true;
+					let started = false;
+					const detach = () => {
+						document.removeEventListener('pointerdown', onGesture, true);
+						document.removeEventListener('keydown', onGesture, true);
+					};
+					const cleanup = () => {
+						active = false;
+						detach();
+						delete window.__echoCleanupSplashAudio;
+					};
+					const onGesture = () => {
+						const canPlay = active;
+						cleanup();
+						if (!canPlay || started) return;
+						started = true;
+						splashAudio.play().catch(() => {});
+					};
+					window.__echoCleanupSplashAudio = cleanup;
+					splashAudio.play().then(
+						() => {
+							started = true;
+							detach();
+						},
+						() => {
+							document.addEventListener('pointerdown', onGesture, { capture: true, once: true });
+							document.addEventListener('keydown', onGesture, { capture: true, once: true });
+						}
+					);
+				}
+			})();
+		</script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+		<div
+			id="splash-screen"
+			style="
+				position: fixed;
+				inset: 0;
+				z-index: 9999;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				background: var(--splash-bg, #ffffff);
+				transition: opacity 0.5s ease;
+			"
+		>
+			<img
+				src="/static/splash.png"
+				alt="ECHO-UI"
+				style="width: 72px; height: 72px; object-fit: contain; border-radius: 16px;"
+			/>
+		</div>
+		<style>
+			html.dark #splash-screen {
+				--splash-bg: #171717;
+			}
+			#splash-screen.echo-splash-hidden {
+				opacity: 0;
+				pointer-events: none;
+			}
+			@media (prefers-reduced-motion: reduce) {
+				#splash-screen {
+					transition: none;
+				}
+			}
+		</style>
+	</body>
+</html>
