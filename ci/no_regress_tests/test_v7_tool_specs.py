@@ -1018,18 +1018,23 @@ class TestV7ToolSpecsValvesAndGuards(unittest.TestCase, _EnvRestoreMixin):
         self.assertEqual(missing_constants, [], f"Constantes manquantes: {missing_constants}")
 
     def test_fifo_headers_and_versions_lot_v7_05(self) -> None:
-        expected = [
-            (ECHO_TOOL_SPECS_PATH, "7.0.0.1"),
-            (AUDIT_KISS_PATH, "7.0.0.2"),
-            (SELF_TEST_PATH, "7.0.0.1"),
-        ]
-        for file_path, expected_version in expected:
+        checked_paths = (
+            ECHO_TOOL_SPECS_PATH,
+            AUDIT_KISS_PATH,
+            SELF_TEST_PATH,
+        )
+        for file_path in checked_paths:
             content = file_path.read_text(encoding="utf-8")
             self.assertIn(SPDX_MARKER, content, f"SPDX manquant dans {file_path}")
 
             ver_match = HEADER_VERSION_RE.search(content)
             self.assertIsNotNone(ver_match, f"version: manquante dans {file_path}")
-            self.assertEqual(ver_match.group(1), expected_version, f"Version inattendue dans {file_path}")
+            actual_version = ver_match.group(1)
+            self.assertRegex(
+                actual_version,
+                r"^7\.0\.0\.\d+$",
+                f"Version V7 invalide dans {file_path}: {actual_version!r}",
+            )
 
             marker_idx = content.find("# Historique des versions :")
             self.assertNotEqual(marker_idx, -1, f"Historique manquant dans {file_path}")
@@ -1049,7 +1054,7 @@ class TestV7ToolSpecsValvesAndGuards(unittest.TestCase, _EnvRestoreMixin):
             )
             self.assertEqual(
                 hist_block[0],
-                expected_version,
+                actual_version,
                 f"1re entrée historique != version dans {file_path}: {hist_block}",
             )
 

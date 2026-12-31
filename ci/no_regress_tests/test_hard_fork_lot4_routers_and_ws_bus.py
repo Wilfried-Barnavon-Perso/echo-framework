@@ -112,21 +112,42 @@ class TestLot4HostStoreExtensions(unittest.IsolatedAsyncioTestCase):
             },
             clear=False,
         )
+        self._saved_defaults = dict(hs.HostConfig.DEFAULTS)
+        self._saved_persistent = hs.HostConfig.PERSISTENT_ENABLED
+        self._saved_oauth_persistent = hs.HostConfig.OAUTH_PERSISTENT_ENABLED
+        hs.HostConfig.DEFAULTS = {}
+        hs.HostConfig.PERSISTENT_ENABLED = None
+        hs.HostConfig.OAUTH_PERSISTENT_ENABLED = None
         self._env.start()
         hs.reset_host_runtime()
 
     def tearDown(self) -> None:
         hs.reset_host_runtime()
+        hs.HostConfig.DEFAULTS = self._saved_defaults
+        hs.HostConfig.PERSISTENT_ENABLED = self._saved_persistent
+        hs.HostConfig.OAUTH_PERSISTENT_ENABLED = self._saved_oauth_persistent
         self._env.stop()
         self._tmp.cleanup()
 
     async def test_config_upsert_and_oauth_flag(self) -> None:
         await hs.HostConfig.upsert({"ui.name": "ECHO", "oauth.client_secret": "secret"})
         self.assertEqual(await hs.HostConfig.get("ui.name"), "ECHO")
-        self.assertIsNone(await hs.HostConfig.get("oauth.client_secret"))
+        # ENABLE_OAUTH_PERSISTENT_CONFIG=false -> en mémoire (DEFAULTS) uniquement, absent de SQLite
+        self.assertEqual(await hs.HostConfig.get("oauth.client_secret"), "secret")
+        with hs.open_webui_db(readonly=True) as conn:
+            row = conn.execute(
+                "SELECT value FROM config WHERE key = ?", ("oauth.client_secret",)
+            ).fetchone()
+            self.assertIsNone(row)
         with mock.patch.dict(os.environ, {"ENABLE_OAUTH_PERSISTENT_CONFIG": "true"}):
             await hs.HostConfig.upsert({"oauth.client_secret": "ok"})
-        self.assertEqual(await hs.HostConfig.get("oauth.client_secret"), "ok")
+            self.assertEqual(await hs.HostConfig.get("oauth.client_secret"), "ok")
+        with hs.open_webui_db(readonly=True) as conn:
+            row = conn.execute(
+                "SELECT value FROM config WHERE key = ?", ("oauth.client_secret",)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(hs.HostConfig._decode_config_value(row["value"]), "ok")
 
     async def test_auths_and_users_crud(self) -> None:
         u1 = await hs.HostAuths.insert_new_auth("alice@example.com", "pw1", "Alice", role="user")

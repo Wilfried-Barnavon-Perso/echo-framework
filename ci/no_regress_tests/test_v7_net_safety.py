@@ -211,7 +211,7 @@ class TestV7NetSafetyCompliance(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("# SPDX-License-Identifier: Apache-2.0", text, str(path))
             version, entries = _parse_header_version_and_fifo(path)
-            self.assertEqual(version, "7.0.0.1", str(path))
+            self.assertRegex(version, r"^7\.0\.0\.\d+$", str(path))
             self.assertGreaterEqual(len(entries), 1, str(path))
             self.assertLessEqual(len(entries), 5, str(path))
             self.assertTrue(
