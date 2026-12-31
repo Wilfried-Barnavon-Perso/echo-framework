@@ -4,16 +4,16 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 6.69.7.1
+version: 7.0.0.1
 description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-04 — Inclusion de 14-owui-libs/echo_net_safety.py et 14-owui-libs/echo_http.py dans extra_files.
 # 6.69.7.1: Garde LEGACY_CLIENT_FILE_PRESENT, interdiction import echo_gemini_client sur all_files et retrait smoke import legacy.
 # 6.69.6.1: Pass #10 interdisant les appels legacy .status() sur EchoEvents hors echo_events.py.
 # 6.68.22.1: Ajout de la Pass #9 (audit_echo_frontend_apache2_boundary) verrouillant SPDX Apache 2.0 et zéro import hors echo/ sur 75 fichiers souverains Frontend.
 # 6.68.21.1: Ajout de la Pass #8 (audit_echo_backend_orm_boundary) interdisant open_webui.models/internal.db/config et sqlalchemy dans echo/.
-# 6.61.3.1: Gardes KISS/SSOT multi-moteurs et frontiere Apache 2.0 (Pass #7).
 
 from __future__ import annotations
 
@@ -358,6 +358,8 @@ def main() -> int:
         LIBS_DIR / "echo_crypto.py",
         LIBS_DIR / "echo_db_schema.py",
         LIBS_DIR / "echo_host_store.py",
+        LIBS_DIR / "echo_net_safety.py",
+        LIBS_DIR / "echo_http.py",
         LIBS_DIR / "migrations" / "011_multi_engine_and_four_dbs.py",
         LIBS_DIR / "migrations" / "012_canonicalize_engine_credentials.py",
         LIBS_DIR / "migrations" / "013_drop_legacy_auth_data.py",

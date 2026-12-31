@@ -4,18 +4,17 @@
 """
 title: ECHO Echo Http
 author: Wilfried BARNAVON
-version: 6.62.6.1
+version: 7.0.0.1
 description: Client HTTP bas niveau (H2). Utilisation de l'UA furtif global.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-04 — Durcissement anti-SSRF via echo_net_safety (délégation is_safe_public_url, Option A load_image_as_base64 avec get_ssrf_safe_httpx_client follow_redirects=False + boucle manuelle bornée revalidée par saut + assert_identity_encoding + constantes nommées, follow_redirects=False explicite sur get_internal_http_client).
 # 6.62.6.1: Indexation de _get_global_client par event loop (WeakKeyDictionary + RLock) et follow_redirects=False explicite.
 # 6.54.1.1: Propagation automatique de l'en-tête W3C traceparent sur les requêtes HTTP internes.
 # 6.43.14.1: Ajout du pool HTTP/1.1 interne mutualisé par boucle événementielle get_internal_http_client().
 # 6.37.0.1: Paramètre optionnel locale dans get_stealth_headers pour Accept-Language dynamique via echo_i18n.
-# 6.21.8.1: Alignement de l'en-tête sec-ch-ua sur Chromium/Google Chrome 142 dans get_stealth_headers.
 import asyncio
-import ipaddress
 import mimetypes
 import os
 import threading
@@ -23,7 +22,7 @@ import httpx
 import pybase64
 import time
 import weakref
-from urllib.parse import urlparse, unquote
+from urllib.parse import urljoin, urlparse, unquote
 from typing import Any, Dict, Optional
 from echo_constants import (
     ECHO_ALLOWED_DOMAINS,
@@ -32,6 +31,14 @@ from echo_constants import (
     ECHO_HTTP_MAX_CONNECTIONS,
     ECHO_HTTP_MAX_KEEPALIVE,
     ECHO_STEALTH_USER_AGENT,
+)
+from echo_net_safety import (
+    SSRF_DEFAULT_MAX_REDIRECTS,
+    SSRF_DEFAULT_TIMEOUT_SEC,
+    SSRF_REDIRECT_STATUS_CODES,
+    assert_identity_encoding,
+    async_validate_url,
+    get_ssrf_safe_httpx_client,
 )
 from echo_paths import extract_clean_filename, resolve_extended_file_path
 try:
@@ -42,6 +49,14 @@ except ImportError:
 
     def build_accept_language(bcp47: str) -> str:
         return "en-US,en;q=0.9"
+
+
+IMAGE_FETCH_TIMEOUT_SEC: float = SSRF_DEFAULT_TIMEOUT_SEC
+IMAGE_FETCH_CHUNK_BYTES: int = 65536
+IMAGE_FETCH_MAX_BYTES_DEFAULT: int = 30 * 1024 * 1024
+IMAGE_FETCH_MAX_REDIRECTS: int = SSRF_DEFAULT_MAX_REDIRECTS
+IMAGE_FETCH_REDIRECT_STATUS_CODES: frozenset[int] = SSRF_REDIRECT_STATUS_CODES
+IMAGE_FETCH_ACCEPT_ENCODING: str = "identity"
 
 
 class FatalAPIError(Exception):
@@ -121,6 +136,7 @@ def get_internal_http_client() -> httpx.AsyncClient:
                 timeout=30.0,
                 limits=limits,
                 http2=False,
+                follow_redirects=False,
                 event_hooks={"request": [_inject_trace_headers]},
             )
             _INTERNAL_HTTP_CLIENTS[loop] = client
@@ -159,48 +175,23 @@ def get_stealth_headers(
     return headers
 
 
+def _resolve_allowed_domain_filter() -> Optional[list[str]]:
+    """Retourne la liste blanche de domaines configurée, ou None si ECHO_ALLOWED_DOMAINS == '*'."""
+    if ECHO_ALLOWED_DOMAINS == "*":
+        return None
+    return [d.strip().lower() for d in ECHO_ALLOWED_DOMAINS.split(",") if d.strip()] or None
+
+
 async def is_safe_public_url(url: str) -> bool:
     """Vérifie de manière asynchrone si l'URL pointe vers un réseau public autorisé (Protection SSRF IPv4/IPv6)."""
     try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-        hostname = (parsed.hostname or "").strip().lower()
-        if not hostname:
-            return False
-
-        if (
-            hostname in ("localhost", "host.docker.internal")
-            or hostname.startswith("echo-")
-            or hostname.endswith(".local")
-            or hostname.endswith(".internal")
-        ):
-            return False
-
-        if ECHO_ALLOWED_DOMAINS != "*":
-            allowed = [d.strip().lower() for d in ECHO_ALLOWED_DOMAINS.split(",") if d.strip()]
-            if hostname not in allowed:
-                return False
-
-        loop = asyncio.get_running_loop()
-        addr_infos = await loop.getaddrinfo(hostname, None)
-        if not addr_infos:
-            return False
-
-        for info in addr_infos:
-            ip_str = info[4][0].split("%")[0]
-            ip = ipaddress.ip_address(ip_str)
-            if (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_link_local
-                or ip.is_multicast
-                or ip.is_reserved
-                or ip.is_unspecified
-            ):
-                return False
-
-        return True
+        return bool(
+            await async_validate_url(
+                url,
+                allow_local=False,
+                filter_list=_resolve_allowed_domain_filter(),
+            )
+        )
     except Exception:
         return False
 
@@ -273,7 +264,7 @@ async def load_image_as_base64(
     user_id: str,
     chat_id: Optional[str] = None,
     workspace: Optional[str] = None,
-    max_bytes: int = 30 * 1024 * 1024,
+    max_bytes: int = IMAGE_FETCH_MAX_BYTES_DEFAULT,
     disallow_svg: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -293,35 +284,67 @@ async def load_image_as_base64(
             "error": "Sécurité : Accès restreint.",
         }
 
+    # Sécurité SSRF (Option A) :
+    # (a) Une <iframe> sandboxée côté UI ne protège que le client navigateur (DOM/XSS)
+    #     et ne protège en rien le backend contre un SSRF vers le réseau interne ou les métadonnées cloud.
+    # (b) follow_redirects=False demeure strictement actif sur get_ssrf_safe_httpx_client afin
+    #     d'empêcher le client HTTP de suivre aveuglément une redirection 3xx vers une cible privée.
+    # (c) La boucle ci-dessous borne manuellement les redirections à IMAGE_FETCH_MAX_REDIRECTS sauts
+    #     et réapplique la validation SSRF ainsi que le DNS pinning sur chaque URL cible.
     if is_url:
-        if not await is_safe_public_url(clean_target):
-            return {
-                "ok": False,
-                "is_url": True,
-                "error_code": "ssrf_blocked",
-                "error": "Sécurité SSRF : L'accès aux adresses locales, privées ou internes est strictement interdit.",
-            }
-        headers = get_stealth_headers(clean_target)
+        allowed_filter = _resolve_allowed_domain_filter()
+        current_url = clean_target
+        content_type = ""
+        raw_bytes = b""
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as c:
-                async with c.stream("GET", clean_target, headers=headers) as r:
-                    r.raise_for_status()
-                    content_type = r.headers.get("content-type", "").lower()
-                    chunks = []
-                    total_read = 0
-                    async for chunk in r.aiter_bytes(chunk_size=65536):
-                        total_read += len(chunk)
-                        if total_read > max_bytes:
-                            return {
-                                "ok": False,
-                                "is_url": True,
-                                "error_code": "too_large",
-                                "error": f"L'image distante dépasse la limite autorisée ({max_bytes // 1024} Ko).",
-                            }
-                        chunks.append(chunk)
-                    raw_bytes = b"".join(chunks)
+            for hop in range(IMAGE_FETCH_MAX_REDIRECTS + 1):
+                if not await is_safe_public_url(current_url):
+                    return {
+                        "ok": False,
+                        "is_url": True,
+                        "error_code": "ssrf_blocked",
+                        "error": "Sécurité SSRF : L'accès aux adresses locales, privées ou internes est strictement interdit.",
+                    }
+                headers = get_stealth_headers(current_url)
+                headers["Accept-Encoding"] = IMAGE_FETCH_ACCEPT_ENCODING
+                async with get_ssrf_safe_httpx_client(
+                    timeout_seconds=IMAGE_FETCH_TIMEOUT_SEC,
+                    allow_local=False,
+                    filter_list=allowed_filter,
+                ) as c:
+                    async with c.stream("GET", current_url, headers=headers) as r:
+                        if r.status_code in IMAGE_FETCH_REDIRECT_STATUS_CODES:
+                            location = (r.headers.get("location") or "").strip()
+                            if not location or hop >= IMAGE_FETCH_MAX_REDIRECTS:
+                                return {
+                                    "ok": False,
+                                    "is_url": True,
+                                    "error_code": "ssrf_blocked",
+                                    "http_status": r.status_code,
+                                    "filename": extract_url_filename(current_url),
+                                    "error": "Sécurité SSRF : Redirection HTTP invalide ou limite de redirections dépassée.",
+                                }
+                            current_url = urljoin(current_url, location)
+                            continue
+                        r.raise_for_status()
+                        assert_identity_encoding(r.headers.get_list("content-encoding"))
+                        content_type = r.headers.get("content-type", "").lower()
+                        chunks = []
+                        total_read = 0
+                        async for chunk in r.aiter_bytes(chunk_size=IMAGE_FETCH_CHUNK_BYTES):
+                            total_read += len(chunk)
+                            if total_read > max_bytes:
+                                return {
+                                    "ok": False,
+                                    "is_url": True,
+                                    "error_code": "too_large",
+                                    "error": f"L'image distante dépasse la limite autorisée ({max_bytes // 1024} Ko).",
+                                }
+                            chunks.append(chunk)
+                        raw_bytes = b"".join(chunks)
+                        break
 
-            mime = sniff_image_mime(raw_bytes, content_type=content_type, url_or_path=clean_target)
+            mime = sniff_image_mime(raw_bytes, content_type=content_type, url_or_path=current_url)
             if not mime:
                 return {
                     "ok": False,
@@ -337,7 +360,7 @@ async def load_image_as_base64(
                     "error_code": "svg_not_supported",
                     "error": "Le format vectoriel SVG n'est pas supporté en entrée vision raster (formats acceptés : PNG, JPEG, WEBP, GIF).",
                 }
-            fname = extract_url_filename(clean_target, mime=mime)
+            fname = extract_url_filename(current_url, mime=mime)
             b64 = pybase64.b64encode(raw_bytes).decode("utf-8")
             return {
                 "ok": True,
@@ -348,9 +371,17 @@ async def load_image_as_base64(
                 "raw_bytes": raw_bytes,
                 "size_bytes": len(raw_bytes),
             }
+        except ValueError as e:
+            return {
+                "ok": False,
+                "is_url": True,
+                "error_code": "ssrf_blocked",
+                "filename": extract_url_filename(current_url),
+                "error": f"Sécurité SSRF : {str(e)}",
+            }
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
-            fname = extract_url_filename(clean_target)
+            fname = extract_url_filename(current_url)
             if status_code == 404:
                 return {
                     "ok": False,
@@ -370,7 +401,7 @@ async def load_image_as_base64(
                 "error": f"Requête serveur filtrée par l'hôte distant (HTTP {status_code}).",
             }
         except Exception as e:
-            fname = extract_url_filename(clean_target)
+            fname = extract_url_filename(current_url)
             return {
                 "ok": False,
                 "is_url": True,
