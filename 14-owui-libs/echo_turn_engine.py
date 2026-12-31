@@ -2,12 +2,13 @@
 """
 title: ECHO Turn Engine (V7 Clean Room)
 author: ECHO Team
-version: 7.0.0.1
+version: 7.0.0.2
 license: Apache-2.0
 description: Moteur souverain de cycle de tour ECHO V7 (EchoTurnRegistry, pipeline Inlet/Outlet, Pipe.pipe, outils Semaphore(5), Approval Gate, Fast-Track, EchoSystemEventBus, SSE OpenAI).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08 — Sortie de _trigger_post_turn_drain hors verrou get_chat_turn_lock (anti-deadlock post-tour, garde if not paused_for_approval).
 # 7.0.0.1: Lot V7-07 (SD2.2) — Création Clean Room Apache-2.0 du moteur de tour unifié ECHO V7.
 
 from __future__ import annotations
@@ -3284,434 +3285,438 @@ async def run_chat_turn(
     failure_history: dict[str, int] = {}
 
     lock = get_chat_turn_lock(chat_id)
-    async with lock:
-        started_at = time.time()
-        meta["response_started_at"] = started_at
-        meta["done"] = False
-        try:
-            # 1. Persistance initiale (nouveau chat vs tour sur chat existant)
-            if saved_chat:
-                raw_files = work_data.get("files") or meta.get("files") or []
-                file_ids = [
-                    str(f["id"])
-                    for f in raw_files
-                    if isinstance(f, dict) and f.get("id")
-                ]
-                if is_new_chat:
-                    insert_new_fn = hooks.get("insert_new_chat")
-                    if callable(insert_new_fn):
-                        await _maybe_await(insert_new_fn(chat_id, user_id, work_data))
-                    else:
-                        await HostChats.insert_new_chat(chat_id, user_id, {"chat": work_data})
-                    if file_ids:
-                        insert_files_fn = hooks.get("insert_chat_files")
-                        if callable(insert_files_fn):
-                            await _maybe_await(
-                                insert_files_fn(chat_id, message_id, file_ids, user_id)
-                            )
+    try:
+        async with lock:
+            started_at = time.time()
+            meta["response_started_at"] = started_at
+            meta["done"] = False
+            try:
+                # 1. Persistance initiale (nouveau chat vs tour sur chat existant)
+                if saved_chat:
+                    raw_files = work_data.get("files") or meta.get("files") or []
+                    file_ids = [
+                        str(f["id"])
+                        for f in raw_files
+                        if isinstance(f, dict) and f.get("id")
+                    ]
+                    if is_new_chat:
+                        insert_new_fn = hooks.get("insert_new_chat")
+                        if callable(insert_new_fn):
+                            await _maybe_await(insert_new_fn(chat_id, user_id, work_data))
                         else:
-                            await HostChats.insert_chat_files(
-                                chat_id, message_id, file_ids, user_id
+                            await HostChats.insert_new_chat(chat_id, user_id, {"chat": work_data})
+                        if file_ids:
+                            insert_files_fn = hooks.get("insert_chat_files")
+                            if callable(insert_files_fn):
+                                await _maybe_await(
+                                    insert_files_fn(chat_id, message_id, file_ids, user_id)
+                                )
+                            else:
+                                await HostChats.insert_chat_files(
+                                    chat_id, message_id, file_ids, user_id
+                                )
+                        if manager is not None and user_id:
+                            await manager.emit_turn_meta(
+                                user_id,
+                                chat_id,
+                                "list",
+                                {"chat_id": chat_id, "message_id": message_id},
+                                message_id=message_id,
                             )
-                    if manager is not None and user_id:
-                        await manager.emit_turn_meta(
-                            user_id,
-                            chat_id,
-                            "list",
-                            {"chat_id": chat_id, "message_id": message_id},
-                            message_id=message_id,
-                        )
-                else:
-                    insert_turn_fn = hooks.get("insert_chat_turn")
-                    if callable(insert_turn_fn):
-                        await _maybe_await(insert_turn_fn(chat_id, message_id, work_data))
                     else:
-                        messages_list = work_data.get("messages") or []
-                        last_user_msg = (
-                            messages_list[-1]
-                            if messages_list and isinstance(messages_list[-1], dict)
-                            else {"role": "user", "content": ""}
-                        )
-                        asst_stub = {
-                            "id": message_id,
-                            "role": "assistant",
-                            "content": "",
-                            "done": False,
-                            "meta": {"response_started_at": started_at},
-                        }
-                        await HostChats.insert_chat_turn(
-                            chat_id, last_user_msg, asst_stub, user_id=user_id
-                        )
-                    if manager is not None and user_id:
-                        await manager.emit_turn_meta(
-                            user_id,
-                            chat_id,
-                            "messages",
-                            {"chat_id": chat_id, "message_id": message_id},
-                            message_id=message_id,
-                        )
+                        insert_turn_fn = hooks.get("insert_chat_turn")
+                        if callable(insert_turn_fn):
+                            await _maybe_await(insert_turn_fn(chat_id, message_id, work_data))
+                        else:
+                            messages_list = work_data.get("messages") or []
+                            last_user_msg = (
+                                messages_list[-1]
+                                if messages_list and isinstance(messages_list[-1], dict)
+                                else {"role": "user", "content": ""}
+                            )
+                            asst_stub = {
+                                "id": message_id,
+                                "role": "assistant",
+                                "content": "",
+                                "done": False,
+                                "meta": {"response_started_at": started_at},
+                            }
+                            await HostChats.insert_chat_turn(
+                                chat_id, last_user_msg, asst_stub, user_id=user_id
+                            )
+                        if manager is not None and user_id:
+                            await manager.emit_turn_meta(
+                                user_id,
+                                chat_id,
+                                "messages",
+                                {"chat_id": chat_id, "message_id": message_id},
+                                message_id=message_id,
+                            )
 
-            if manager is not None and user_id and chat_id:
-                await manager.emit_chat_active(
-                    user_id,
-                    chat_id,
-                    active=True,
-                    message_id=message_id,
-                    task_ids=[task_id],
+                if manager is not None and user_id and chat_id:
+                    await manager.emit_chat_active(
+                        user_id,
+                        chat_id,
+                        active=True,
+                        message_id=message_id,
+                        task_ids=[task_id],
+                    )
+
+                # 2. Normalisation messages & paramètres modèle
+                current_files = work_data.get("files") if isinstance(work_data.get("files"), list) else None
+                work_data["messages"] = normalize_messages_for_model(
+                    list(work_data.get("messages") or []),
+                    model_id=model_id,
+                    current_user_files=current_files,
                 )
-
-            # 2. Normalisation messages & paramètres modèle
-            current_files = work_data.get("files") if isinstance(work_data.get("files"), list) else None
-            work_data["messages"] = normalize_messages_for_model(
-                list(work_data.get("messages") or []),
-                model_id=model_id,
-                current_user_files=current_files,
-            )
-            work_data = apply_model_params_to_body_openai(
-                work_data.get("params") if isinstance(work_data.get("params"), dict) else None,
-                work_data,
-            )
-            work_data = apply_model_controls(work_data, model_info)
-
-            # 3. Pipeline Filtres Inlet (tri strict priority, toggle, file_handler)
-            extra_params: dict[str, Any] = {
-                "__user__": user_dict,
-                "__metadata__": meta,
-                "__event_emitter__": emitter,
-                "__event_call__": caller,
-                "__request__": request,
-                "__chat_id__": chat_id,
-                "__message_id__": message_id,
-                "__model__": model_info or {"id": model_id},
-            }
-            if filter_entries:
-                work_data, _inlet_flags = await process_filter_functions(
-                    request,
-                    filter_entries,
-                    "inlet",
+                work_data = apply_model_params_to_body_openai(
+                    work_data.get("params") if isinstance(work_data.get("params"), dict) else None,
                     work_data,
-                    extra_params,
-                    enabled_filter_ids=enabled_filter_ids,
                 )
+                work_data = apply_model_controls(work_data, model_info)
 
-            # 4. Fusion toolIds & purge skill_ids
-            effective_tool_ids = merge_model_tools_and_purge_skills(
-                model_info,
-                list(tool_ids or []),
-                work_data,
-            )
-            resolved_tools: dict[str, dict[str, Any]] = (
-                dict(tools_map) if isinstance(tools_map, dict) else {}
-            )
-            if not resolved_tools and effective_tool_ids:
-                resolved_tools = await load_tools_for_turn(
-                    effective_tool_ids,
-                    user_dict,
-                    extra_params,
-                    request=request,
-                )
+                # 3. Pipeline Filtres Inlet (tri strict priority, toggle, file_handler)
+                extra_params: dict[str, Any] = {
+                    "__user__": user_dict,
+                    "__metadata__": meta,
+                    "__event_emitter__": emitter,
+                    "__event_call__": caller,
+                    "__request__": request,
+                    "__chat_id__": chat_id,
+                    "__message_id__": message_id,
+                    "__model__": model_info or {"id": model_id},
+                }
+                if filter_entries:
+                    work_data, _inlet_flags = await process_filter_functions(
+                        request,
+                        filter_entries,
+                        "inlet",
+                        work_data,
+                        extra_params,
+                        enabled_filter_ids=enabled_filter_ids,
+                    )
 
-            # 5. Boucle multi-tours Pipe.pipe + streaming + outils Semaphore(5)
-            eff_approval_mode = resolve_tool_approval_mode(
-                user=user_dict,
-                metadata=meta,
-                model_info=model_info,
-                default_mode=approval_mode,
-            )
-            max_iters = max(1, int(max_tool_iterations))
-            for _iteration in range(max_iters):
-                round_tool_calls: list[dict[str, Any]] = []
-                stream_error_detected: Optional[str] = None
-
-                async for raw_chunk in invoke_function_pipe(
-                    pipe_instance,
+                # 4. Fusion toolIds & purge skill_ids
+                effective_tool_ids = merge_model_tools_and_purge_skills(
+                    model_info,
+                    list(tool_ids or []),
                     work_data,
+                )
+                resolved_tools: dict[str, dict[str, Any]] = (
+                    dict(tools_map) if isinstance(tools_map, dict) else {}
+                )
+                if not resolved_tools and effective_tool_ids:
+                    resolved_tools = await load_tools_for_turn(
+                        effective_tool_ids,
+                        user_dict,
+                        extra_params,
+                        request=request,
+                    )
+
+                # 5. Boucle multi-tours Pipe.pipe + streaming + outils Semaphore(5)
+                eff_approval_mode = resolve_tool_approval_mode(
                     user=user_dict,
                     metadata=meta,
-                    event_emitter=emitter,
-                    event_call=caller,
-                    request=request,
-                    tools=resolved_tools,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                ):
-                    detected_err = detect_provider_stream_error(raw_chunk)
-                    if detected_err is not None:
-                        stream_error_detected = detected_err
-                        break
-                    parsed = handle_responses_streaming_event(raw_chunk)
-                    if parsed["content"] or parsed["reasoning_content"]:
-                        accumulator.queue_pending_delta_data(
-                            delta_text=parsed["content"],
-                            reasoning=parsed["reasoning_content"],
-                        )
-                        await accumulator.flush_pending_delta_data(
-                            threshold=TURN_DELTA_FLUSH_CHAR_THRESHOLD
-                        )
-                    if parsed["tool_calls"]:
-                        round_tool_calls.extend(parsed["tool_calls"])
-                    if parsed["usage"]:
-                        usage_total = parsed["usage"]
-                    if parsed["finish_reason"]:
-                        finish_reason = parsed["finish_reason"]
+                    model_info=model_info,
+                    default_mode=approval_mode,
+                )
+                max_iters = max(1, int(max_tool_iterations))
+                for _iteration in range(max_iters):
+                    round_tool_calls: list[dict[str, Any]] = []
+                    stream_error_detected: Optional[str] = None
 
-                # Invariant BLQ-13 : flush obligatoire des deltas AVANT bascule `failed`.
-                if stream_error_detected is not None:
-                    await accumulator.flush_pending_delta_data(threshold=0)
-                    finish_reason = TURN_FINISH_REASON_FAILED
-                    error_msg = stream_error_detected
-                    if saved_chat:
-                        persist_fn = hooks.get("persist_message")
-                        err_patch = {
-                            "content": accumulator.accumulated_text,
-                            "error": {"content": error_msg},
-                            "done": True,
-                            "meta": {
-                                "response_started_at": started_at,
-                                "response_ended_at": time.time(),
-                            },
-                        }
-                        if callable(persist_fn):
-                            await _maybe_await(persist_fn(chat_id, message_id, err_patch))
-                        else:
-                            await HostChats.upsert_message_to_chat_by_id_and_message_id(
-                                chat_id, message_id, err_patch
+                    async for raw_chunk in invoke_function_pipe(
+                        pipe_instance,
+                        work_data,
+                        user=user_dict,
+                        metadata=meta,
+                        event_emitter=emitter,
+                        event_call=caller,
+                        request=request,
+                        tools=resolved_tools,
+                        chat_id=chat_id,
+                        message_id=message_id,
+                    ):
+                        detected_err = detect_provider_stream_error(raw_chunk)
+                        if detected_err is not None:
+                            stream_error_detected = detected_err
+                            break
+                        parsed = handle_responses_streaming_event(raw_chunk)
+                        if parsed["content"] or parsed["reasoning_content"]:
+                            accumulator.queue_pending_delta_data(
+                                delta_text=parsed["content"],
+                                reasoning=parsed["reasoning_content"],
                             )
+                            await accumulator.flush_pending_delta_data(
+                                threshold=TURN_DELTA_FLUSH_CHAR_THRESHOLD
+                            )
+                        if parsed["tool_calls"]:
+                            round_tool_calls.extend(parsed["tool_calls"])
+                        if parsed["usage"]:
+                            usage_total = parsed["usage"]
+                        if parsed["finish_reason"]:
+                            finish_reason = parsed["finish_reason"]
+
+                    # Invariant BLQ-13 : flush obligatoire des deltas AVANT bascule `failed`.
+                    if stream_error_detected is not None:
+                        await accumulator.flush_pending_delta_data(threshold=0)
+                        finish_reason = TURN_FINISH_REASON_FAILED
+                        error_msg = stream_error_detected
+                        if saved_chat:
+                            persist_fn = hooks.get("persist_message")
+                            err_patch = {
+                                "content": accumulator.accumulated_text,
+                                "error": {"content": error_msg},
+                                "done": True,
+                                "meta": {
+                                    "response_started_at": started_at,
+                                    "response_ended_at": time.time(),
+                                },
+                            }
+                            if callable(persist_fn):
+                                await _maybe_await(persist_fn(chat_id, message_id, err_patch))
+                            else:
+                                await HostChats.upsert_message_to_chat_by_id_and_message_id(
+                                    chat_id, message_id, err_patch
+                                )
+                        if manager is not None and user_id and chat_id:
+                            await manager.emit_turn_delta(
+                                user_id,
+                                chat_id,
+                                message_id,
+                                delta_kind="text",
+                                error={"content": error_msg},
+                                finish_reason=TURN_FINISH_REASON_FAILED,
+                                done=True,
+                                target_client_id=target_client_id,
+                            )
+                        break
+
+                    await accumulator.flush_pending_delta_data(threshold=0)
+
+                    if not round_tool_calls:
+                        break
+
+                    batch = await execute_tool_calls_batch(
+                        round_tool_calls,
+                        resolved_tools,
+                        events=events,
+                        approval_mode=eff_approval_mode,
+                        approved_fingerprints=approved_fingerprints,
+                        auto_requires_approval_fn=auto_requires_approval_fn,
+                        is_saved_chat=saved_chat,
+                        failure_history=failure_history,
+                        user_id=user_id,
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        wm=manager,
+                        persist_fn=(
+                            (lambda patch: _maybe_await(hooks["persist_message"](chat_id, message_id, patch)))
+                            if callable(hooks.get("persist_message"))
+                            else None
+                        ),
+                    )
+                    output_items.extend(batch["output_items"])
+                    if batch["paused"]:
+                        paused_for_approval = True
+                        break
+
+                    # Post-traitement résultats & projection suture bit-perfect
+                    processed_items: list[dict[str, Any]] = []
+                    for out_item in batch["output_items"]:
+                        if out_item.get("type") == "function_call_output":
+                            post = process_tool_result(
+                                out_item.get("output"),
+                                user_id=user_id,
+                                chat_id=chat_id,
+                            )
+                            processed_items.append(
+                                {
+                                    **out_item,
+                                    "output": post["content"],
+                                }
+                            )
+                        else:
+                            processed_items.append(out_item)
+
+                    work_data["messages"] = process_messages_with_output(
+                        list(work_data.get("messages") or []),
+                        processed_items,
+                        assistant_message_id=message_id,
+                        assistant_ts=started_at,
+                    )
+
+                if paused_for_approval:
+                    return {
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "task_id": task_id,
+                        "content": accumulator.accumulated_text,
+                        "output": output_items,
+                        "done": False,
+                        "paused": True,
+                        "pending_approval": True,
+                        "finish_reason": finish_reason,
+                        "error": None,
+                    }
+
+                ended_at = time.time()
+                meta["response_ended_at"] = ended_at
+                meta["done"] = True
+
+                if saved_chat and error_msg is None:
+                    persist_fn = hooks.get("persist_message")
+                    final_patch = {
+                        "content": accumulator.accumulated_text,
+                        "output": output_items,
+                        "done": True,
+                        "meta": {
+                            "response_started_at": started_at,
+                            "response_ended_at": ended_at,
+                        },
+                    }
+                    if callable(persist_fn):
+                        await _maybe_await(persist_fn(chat_id, message_id, final_patch))
+                    else:
+                        await HostChats.upsert_message_to_chat_by_id_and_message_id(
+                            chat_id, message_id, final_patch
+                        )
+
+                # 6. Pipeline Filtres Outlet
+                if filter_entries and error_msg is None:
+                    outlet_payload = dict(work_data)
+                    outlet_payload["messages"] = [
+                        *list(work_data.get("messages") or []),
+                        {
+                            "id": message_id,
+                            "role": "assistant",
+                            "content": accumulator.accumulated_text,
+                        },
+                    ]
+                    outlet_payload, _outlet_flags = await process_filter_functions(
+                        request,
+                        filter_entries,
+                        "outlet",
+                        outlet_payload,
+                        extra_params,
+                        enabled_filter_ids=enabled_filter_ids,
+                    )
                     if manager is not None and user_id and chat_id:
-                        await manager.emit_turn_delta(
+                        await manager.emit_turn_meta(
                             user_id,
                             chat_id,
-                            message_id,
-                            delta_kind="text",
-                            error={"content": error_msg},
-                            finish_reason=TURN_FINISH_REASON_FAILED,
-                            done=True,
+                            "outlet",
+                            {"message_id": message_id},
+                            message_id=message_id,
                             target_client_id=target_client_id,
                         )
-                    break
 
-                await accumulator.flush_pending_delta_data(threshold=0)
+                # 7. Tâches arrière-plan (follow_ups, title, tags)
+                if background_features and error_msg is None:
+                    await background_tasks_handler(
+                        pipe_instance=pipe_instance,
+                        user=user_dict,
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        messages=[
+                            *list(work_data.get("messages") or []),
+                            {"role": "assistant", "content": accumulator.accumulated_text},
+                        ],
+                        features=background_features,
+                        wm=manager,
+                        request=request,
+                        persist_title_fn=hooks.get("persist_title"),
+                        persist_tags_fn=hooks.get("persist_tags"),
+                    )
 
-                if not round_tool_calls:
-                    break
-
-                batch = await execute_tool_calls_batch(
-                    round_tool_calls,
-                    resolved_tools,
-                    events=events,
-                    approval_mode=eff_approval_mode,
-                    approved_fingerprints=approved_fingerprints,
-                    auto_requires_approval_fn=auto_requires_approval_fn,
-                    is_saved_chat=saved_chat,
-                    failure_history=failure_history,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    wm=manager,
-                    persist_fn=(
-                        (lambda patch: _maybe_await(hooks["persist_message"](chat_id, message_id, patch)))
-                        if callable(hooks.get("persist_message"))
-                        else None
-                    ),
-                )
-                output_items.extend(batch["output_items"])
-                if batch["paused"]:
-                    paused_for_approval = True
-                    break
-
-                # Post-traitement résultats & projection suture bit-perfect
-                processed_items: list[dict[str, Any]] = []
-                for out_item in batch["output_items"]:
-                    if out_item.get("type") == "function_call_output":
-                        post = process_tool_result(
-                            out_item.get("output"),
-                            user_id=user_id,
-                            chat_id=chat_id,
-                        )
-                        processed_items.append(
-                            {
-                                **out_item,
-                                "output": post["content"],
-                            }
-                        )
-                    else:
-                        processed_items.append(out_item)
-
-                work_data["messages"] = process_messages_with_output(
-                    list(work_data.get("messages") or []),
-                    processed_items,
-                    assistant_message_id=message_id,
-                    assistant_ts=started_at,
-                )
-
-            if paused_for_approval:
                 return {
                     "chat_id": chat_id,
                     "message_id": message_id,
                     "task_id": task_id,
                     "content": accumulator.accumulated_text,
                     "output": output_items,
-                    "done": False,
-                    "paused": True,
-                    "pending_approval": True,
-                    "finish_reason": finish_reason,
-                    "error": None,
-                }
-
-            ended_at = time.time()
-            meta["response_ended_at"] = ended_at
-            meta["done"] = True
-
-            if saved_chat and error_msg is None:
-                persist_fn = hooks.get("persist_message")
-                final_patch = {
-                    "content": accumulator.accumulated_text,
-                    "output": output_items,
+                    "usage": usage_total,
                     "done": True,
-                    "meta": {
-                        "response_started_at": started_at,
-                        "response_ended_at": ended_at,
-                    },
+                    "paused": False,
+                    "finish_reason": finish_reason,
+                    "error": error_msg,
                 }
-                if callable(persist_fn):
-                    await _maybe_await(persist_fn(chat_id, message_id, final_patch))
-                else:
-                    await HostChats.upsert_message_to_chat_by_id_and_message_id(
-                        chat_id, message_id, final_patch
-                    )
-
-            # 6. Pipeline Filtres Outlet
-            if filter_entries and error_msg is None:
-                outlet_payload = dict(work_data)
-                outlet_payload["messages"] = [
-                    *list(work_data.get("messages") or []),
-                    {
-                        "id": message_id,
-                        "role": "assistant",
+            except asyncio.CancelledError:
+                cancel_msg = "Tour annulé."
+                if saved_chat:
+                    cancel_patch = {
                         "content": accumulator.accumulated_text,
-                    },
-                ]
-                outlet_payload, _outlet_flags = await process_filter_functions(
-                    request,
-                    filter_entries,
-                    "outlet",
-                    outlet_payload,
-                    extra_params,
-                    enabled_filter_ids=enabled_filter_ids,
-                )
+                        "error": {"content": cancel_msg},
+                        "done": True,
+                        "meta": {
+                            "response_started_at": started_at,
+                            "response_ended_at": time.time(),
+                        },
+                    }
+                    persist_fn = hooks.get("persist_message")
+                    if callable(persist_fn):
+                        await _maybe_await(persist_fn(chat_id, message_id, cancel_patch))
+                await events.error(cancel_msg)
                 if manager is not None and user_id and chat_id:
                     await manager.emit_turn_meta(
                         user_id,
                         chat_id,
-                        "outlet",
-                        {"message_id": message_id},
+                        "error",
+                        {"error": {"content": cancel_msg}},
                         message_id=message_id,
-                        target_client_id=target_client_id,
                     )
-
-            # 7. Tâches arrière-plan (follow_ups, title, tags)
-            if background_features and error_msg is None:
-                await background_tasks_handler(
-                    pipe_instance=pipe_instance,
-                    user=user_dict,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    messages=[
-                        *list(work_data.get("messages") or []),
-                        {"role": "assistant", "content": accumulator.accumulated_text},
-                    ],
-                    features=background_features,
-                    wm=manager,
-                    request=request,
-                    persist_title_fn=hooks.get("persist_title"),
-                    persist_tags_fn=hooks.get("persist_tags"),
-                )
-
-            return {
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "task_id": task_id,
-                "content": accumulator.accumulated_text,
-                "output": output_items,
-                "usage": usage_total,
-                "done": True,
-                "paused": False,
-                "finish_reason": finish_reason,
-                "error": error_msg,
-            }
-        except asyncio.CancelledError:
-            cancel_msg = "Tour annulé."
-            if saved_chat:
-                cancel_patch = {
+                raise
+            except Exception as exc:
+                err_detail = str(exc) or type(exc).__name__
+                logger.exception("Erreur non gérée dans run_chat_turn(%s): %s", chat_id, err_detail)
+                if saved_chat:
+                    err_patch = {
+                        "content": accumulator.accumulated_text,
+                        "error": {"content": err_detail},
+                        "done": True,
+                        "meta": {
+                            "response_started_at": started_at,
+                            "response_ended_at": time.time(),
+                        },
+                    }
+                    persist_fn = hooks.get("persist_message")
+                    if callable(persist_fn):
+                        await _maybe_await(persist_fn(chat_id, message_id, err_patch))
+                await events.error(err_detail)
+                if manager is not None and user_id and chat_id:
+                    await manager.emit_turn_meta(
+                        user_id,
+                        chat_id,
+                        "error",
+                        {"error": {"content": err_detail}},
+                        message_id=message_id,
+                    )
+                return {
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "task_id": task_id,
                     "content": accumulator.accumulated_text,
-                    "error": {"content": cancel_msg},
+                    "output": output_items,
+                    "usage": usage_total,
                     "done": True,
-                    "meta": {
-                        "response_started_at": started_at,
-                        "response_ended_at": time.time(),
-                    },
+                    "paused": False,
+                    "finish_reason": TURN_FINISH_REASON_FAILED,
+                    "error": err_detail,
                 }
-                persist_fn = hooks.get("persist_message")
-                if callable(persist_fn):
-                    await _maybe_await(persist_fn(chat_id, message_id, cancel_patch))
-            await events.error(cancel_msg)
-            if manager is not None and user_id and chat_id:
-                await manager.emit_turn_meta(
-                    user_id,
-                    chat_id,
-                    "error",
-                    {"error": {"content": cancel_msg}},
-                    message_id=message_id,
-                )
-            raise
-        except Exception as exc:
-            err_detail = str(exc) or type(exc).__name__
-            logger.exception("Erreur non gérée dans run_chat_turn(%s): %s", chat_id, err_detail)
-            if saved_chat:
-                err_patch = {
-                    "content": accumulator.accumulated_text,
-                    "error": {"content": err_detail},
-                    "done": True,
-                    "meta": {
-                        "response_started_at": started_at,
-                        "response_ended_at": time.time(),
-                    },
-                }
-                persist_fn = hooks.get("persist_message")
-                if callable(persist_fn):
-                    await _maybe_await(persist_fn(chat_id, message_id, err_patch))
-            await events.error(err_detail)
-            if manager is not None and user_id and chat_id:
-                await manager.emit_turn_meta(
-                    user_id,
-                    chat_id,
-                    "error",
-                    {"error": {"content": err_detail}},
-                    message_id=message_id,
-                )
-            return {
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "task_id": task_id,
-                "content": accumulator.accumulated_text,
-                "output": output_items,
-                "usage": usage_total,
-                "done": True,
-                "paused": False,
-                "finish_reason": TURN_FINISH_REASON_FAILED,
-                "error": err_detail,
-            }
-        finally:
-            await events.clear_running()
-            reg.clear_live_buffer(task_id)
-            if not paused_for_approval and manager is not None and user_id and chat_id:
-                await manager.emit_chat_active(
-                    user_id,
-                    chat_id,
-                    active=False,
-                    pending_approval=False,
-                    message_id=message_id,
-                )
+            finally:
+                await events.clear_running()
+                reg.clear_live_buffer(task_id)
+                if not paused_for_approval and manager is not None and user_id and chat_id:
+                    await manager.emit_chat_active(
+                        user_id,
+                        chat_id,
+                        active=False,
+                        pending_approval=False,
+                        message_id=message_id,
+                    )
+    finally:
+        # Libération impérative du verrou non réentrant asyncio.Lock avant drain_queued_automations_for_chat
+        if chat_id and not paused_for_approval:
             await _trigger_post_turn_drain(chat_id)
 
 
