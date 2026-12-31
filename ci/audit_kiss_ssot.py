@@ -4,16 +4,16 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 7.0.0.5
-description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b).
+version: 7.0.0.6
+description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b + V7-09).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.6: Lot V7-09 (Option A) — Plafonds nominatifs anti-croissance _V7_LOC_TRANSPLANTED_ECHO_BUDGETS dans audit_v7_modularity_loc_budget pour les 6 fichiers souverains V6 transplantés > 900 L.
 # 7.0.0.5: Lot V7-08b — Inclusion echo_paths.py dans extra_files et ajout des 5 gardes AST V7 (#11 étagement 3->2->1->0, #12 encapsulation inter-modules, #13 budget LOC, #14 anti-bloat DEFAULT_*, #15 parité doc 7.0.0.X).
 # 7.0.0.4: Lot V7-08 — Inclusion de 14-owui-libs/echo_scheduler.py dans extra_files.
 # 7.0.0.3: Lot V7-07 — Inclusion de 14-owui-libs/echo_turn_engine.py dans extra_files.
 # 7.0.0.2: Lot V7-05 — Inclusion de 14-owui-libs/echo_tool_specs.py dans extra_files.
-# 7.0.0.1: Lot V7-04 — Inclusion de 14-owui-libs/echo_net_safety.py et 14-owui-libs/echo_http.py dans extra_files.
 
 from __future__ import annotations
 
@@ -34,6 +34,15 @@ ENGINES_DIR = LIBS_DIR / "engines"
 MAX_LOC_ENGINE_FILE = 550
 V7_MAX_LOC_ECHO_SERVER_PY = 900
 V7_MAX_LOC_V7_UI_SVELTE = 600
+# Plafonds nominatifs anti-croissance (Option A V7-09) pour les 6 fichiers souverains V6 transplantés > 900 L.
+_V7_LOC_TRANSPLANTED_ECHO_BUDGETS: dict[str, int] = {
+    "echo/storage.py": 1120,
+    "echo/channels_service.py": 2340,
+    "echo/routers/codex.py": 2030,
+    "echo/routers/cognition.py": 1680,
+    "echo/routers/telemetry.py": 1350,
+    "echo/routers/terminals.py": 1100,
+}
 _V7_HEADER_VERSION_RE = re.compile(r"(?m)^(?:version:|VERSION\s*:)\s*(7\.0\.0\.\d+)\s*$")
 _V7_DEFAULT_CONST_RE = re.compile(r"^_?(?:[A-Z0-9_]*_)?DEFAULT_[A-Z0-9_]+$")
 _V7_DIRECT_FETCH_RE = re.compile(r"(?<![A-Za-z0-9_])fetch\s*\(")
@@ -552,11 +561,13 @@ def audit_v7_modularity_loc_budget(repo_root: Path, errors: list[str]) -> int:
             if "__pycache__" in pyf.parts:
                 continue
             rel = pyf.relative_to(repo_root).as_posix()
+            rel_server = pyf.relative_to(echo_server_dir).as_posix()
+            limit = _V7_LOC_TRANSPLANTED_ECHO_BUDGETS.get(rel_server, V7_MAX_LOC_ECHO_SERVER_PY)
             loc = len(pyf.read_text(encoding="utf-8", errors="ignore").splitlines())
             scanned += 1
-            if loc > V7_MAX_LOC_ECHO_SERVER_PY:
+            if loc > limit:
                 errors.append(
-                    f"V7_ECHO_SERVER_LOC_BUDGET_EXCEEDED: {rel} ({loc} > {V7_MAX_LOC_ECHO_SERVER_PY})"
+                    f"V7_ECHO_SERVER_LOC_BUDGET_EXCEEDED: {rel} ({loc} > {limit})"
                 )
     v7_ui_dir = repo_root / "16-docker-echo-webui" / "v7_ui"
     if v7_ui_dir.is_dir():

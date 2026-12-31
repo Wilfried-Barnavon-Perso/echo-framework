@@ -1,0 +1,306 @@
+# Copyright (c) 2025-2026 Wilfried BARNAVON
+# SPDX-License-Identifier: Apache-2.0
+"""
+title: ECHO V7 Sovereign FastAPI/ASGI Application
+author: Wilfried BARNAVON
+version: 7.0.0.1
+description: Point d'entrée ASGI souverain echo_server (lifespan, sondes, HostRuntime, statiques, routeurs SD3.2a, Étage 3).
+"""
+# Règle : Conserver uniquement les 5 dernières versions dans l'historique.
+# Historique des versions :
+# 7.0.0.1: Lot V7-09 — Création de app.py (lifespan WAL, GET|HEAD /health, /api/version, /api/config, HostRuntime, routeurs auths/sessions/mfa/users).
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import mimetypes
+import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from echo_server.echo.runtime import ensure_echo_sys_path
+
+ensure_echo_sys_path()
+
+from echo_host_store import (  # noqa: E402
+    HostRuntime,
+    HostUsers,
+    ensure_webui_db_schema,
+    resolve_upload_dir,
+)
+import echo_http  # noqa: E402
+from echo_scheduler import RecurrenceEvaluationTimeout, resolve_model_defaults  # noqa: E402
+from echo_turn_engine import get_turn_registry, run_chat_completion_internal  # noqa: E402
+from echo_window_manager import get_window_manager  # noqa: E402
+
+from echo_server import env  # noqa: E402
+from echo_server.auth import (  # noqa: E402
+    create_token,
+    decode_token,
+    get_admin_user,
+    get_optional_user,
+    get_verified_user,
+    is_valid_token,
+)
+from echo_server.config import build_public_config, initialize_runtime_config  # noqa: E402
+from echo_server.constants import ERROR_MESSAGES  # noqa: E402
+from echo_server.echo.storage import EchoStorageProvider  # noqa: E402
+from echo_server.middlewares import CORSStaticFiles, SPAStaticFiles, install_middlewares  # noqa: E402
+from echo_server.models_registry import get_all_models  # noqa: E402
+from echo_server.routers import auths_router, mfa_router, sessions_router, users_router  # noqa: E402
+from echo_server.telemetry_otel import setup_otel  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+__all__ = [
+    "create_app",
+    "app",
+    "lifespan",
+    "initialize_runtime_config",
+    "register_core_host_runtime",
+]
+
+
+async def _decode_and_validate_runtime_token(token: str) -> dict[str, Any] | None:
+    decoded = decode_token(token)
+    if not decoded:
+        return None
+    return decoded if await is_valid_token(token, decoded=decoded) else None
+
+
+async def _emit_wm_event(event_type: str, data: Any, room: str | None = None, **kwargs: Any) -> None:
+    wm = get_window_manager()
+    if room:
+        await wm.broadcast_to_chat(room, event_type, data)
+    elif hasattr(wm, "broadcast"):
+        await wm.broadcast(event_type, data)
+
+
+async def _has_active_tasks_adapter(redis_or_chat_id: Any, chat_id: str | None = None) -> bool:
+    return await get_turn_registry().has_active_tasks(redis_or_chat_id, chat_id)
+
+
+async def _get_live_streams_adapter(redis_or_chat_id: Any, chat_id: str | None = None) -> list[dict[str, Any]]:
+    return await get_turn_registry().get_live_streams_by_chat_id(redis_or_chat_id, chat_id)
+
+
+async def _pending_interactions_adapter(chat_ids: list[str] | set[str]) -> set[str]:
+    wm = get_window_manager()
+    if hasattr(wm, "get_pending_interaction_chat_ids"):
+        res = wm.get_pending_interaction_chat_ids(chat_ids)
+        return await res if asyncio.iscoroutine(res) else set(res or ())
+    return set()
+
+
+def register_core_host_runtime(app: FastAPI) -> None:
+    """Enregistre les callbacks DIP souverains dans echo_host_store.HostRuntime."""
+    HostRuntime.register(
+        app=app,
+        static_dir=str(env.STATIC_DIR),
+        upload_dir=str(resolve_upload_dir()),
+        decode_and_validate_token=_decode_and_validate_runtime_token,
+        create_token=create_token,
+        emit_socket_event=_emit_wm_event,
+        has_active_tasks=_has_active_tasks_adapter,
+        get_response_streams_by_chat_id=_get_live_streams_adapter,
+        get_pending_socket_interaction_chat_ids=_pending_interactions_adapter,
+        get_all_models=get_all_models,
+        resolve_model_defaults=resolve_model_defaults,
+        link_existing_file_to_chat=EchoStorageProvider.link_existing_file_to_chat,
+    )
+
+
+def _prepare_tmp_uploads_dir() -> None:
+    tmp_dir = env.DATA_DIR / ".tmp_uploads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Cycle de vie ASGI souverain (SQLite WAL, config, HostRuntime, OTel, shutdown propre)."""
+    app.state.startup_complete = False
+    loop = asyncio.get_running_loop()
+    app.state.main_loop = loop
+    executor: ThreadPoolExecutor | None = None
+
+    if env.THREAD_POOL_SIZE > 0:
+        import anyio.to_thread
+
+        anyio.to_thread.current_default_thread_limiter().total_tokens = env.THREAD_POOL_SIZE
+        executor = ThreadPoolExecutor(max_workers=env.THREAD_POOL_SIZE, thread_name_prefix="echo-worker")
+        loop.set_default_executor(executor)
+
+    if env.WEBUI_AUTH and not os.getenv("WEBUI_SECRET_KEY", env.WEBUI_SECRET_KEY).strip():
+        raise RuntimeError("WEBUI_SECRET_KEY is required when WEBUI_AUTH=true.")
+
+    ensure_webui_db_schema()
+    _prepare_tmp_uploads_dir()
+    app.state.redis = None
+    app.state.MODELS = {}
+    app.state.CHAT_COMPLETION_HANDLER = run_chat_completion_internal
+
+    await initialize_runtime_config(app)
+    register_core_host_runtime(app)
+    setup_otel(app)
+
+    app.state.startup_complete = True
+    try:
+        yield
+    finally:
+        app.state.startup_complete = False
+        close_fn = getattr(echo_http, "close_internal_http_clients", None)
+        if callable(close_fn):
+            try:
+                res = close_fn()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as exc:
+                log.debug("[ECHO-APP] Fermeture pool HTTP ignorée: %s", exc)
+        if executor is not None:
+            executor.shutdown(wait=False)
+
+
+def _register_core_routes(app: FastAPI) -> None:
+    @app.api_route("/health", methods=["GET", "HEAD"])
+    async def health() -> dict[str, bool]:
+        return {"status": True}
+
+    @app.get("/ready")
+    async def ready(request: Request) -> JSONResponse:
+        if not getattr(request.app.state, "startup_complete", False):
+            return JSONResponse({"detail": "Startup not complete"}, status_code=503)
+        return JSONResponse({"status": True})
+
+    @app.get("/health/db")
+    async def health_db() -> JSONResponse:
+        try:
+            await HostUsers.has_users()
+            return JSONResponse({"status": True})
+        except Exception as exc:
+            log.error("[ECHO-APP] Erreur sonde /health/db: %s", exc)
+            return JSONResponse({"status": False, "detail": "Database not ready"}, status_code=500)
+
+    @app.get("/api/version")
+    async def get_version() -> dict[str, str]:
+        ui_ver = env.UI_VERSION
+        return {
+            "version": ui_ver,
+            "ui_version": ui_ver,
+            "echo_version": env.ECHO_STACK_VERSION or ui_ver,
+            "deployment_id": env.DEPLOYMENT_ID,
+        }
+
+    @app.get("/api/version/updates")
+    async def get_version_updates(user: Any = Depends(get_verified_user)) -> dict[str, str]:
+        return {"current": env.UI_VERSION, "latest": env.UI_VERSION}
+
+    @app.get("/api/changelog")
+    async def get_changelog() -> dict[str, Any]:
+        return {env.UI_VERSION: {"date": "", "added": [], "fixed": [], "changed": []}}
+
+    @app.get("/api/config")
+    async def get_config(request: Request, user: Any = Depends(get_optional_user)) -> dict[str, Any]:
+        return await build_public_config(request.app, user=user)
+
+    @app.get("/api/usage")
+    async def get_usage(request: Request, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
+        if not env.ENABLE_PUBLIC_ACTIVE_USERS_COUNT and getattr(user, "role", None) != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+        model_ids = sorted(getattr(request.app.state, "MODELS", {}).keys())
+        user_count = await HostUsers.get_active_user_count()
+        return {"model_ids": model_ids, "user_count": user_count}
+
+    @app.api_route("/manifest.json", methods=["GET", "HEAD"])
+    async def manifest() -> dict[str, Any]:
+        return {"name": env.WEBUI_NAME, "short_name": env.WEBUI_NAME, "display": "standalone", "start_url": "/"}
+
+    @app.get("/opensearch.xml")
+    async def opensearch() -> Response:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">'
+            f"<ShortName>{env.WEBUI_NAME}</ShortName></OpenSearchDescription>"
+        )
+        return PlainTextResponse(content=xml, media_type="application/opensearchdescription+xml")
+
+    @app.api_route("/favicon.png", methods=["GET", "HEAD"])
+    async def favicon() -> Response:
+        target = env.STATIC_DIR / "favicon.png"
+        if target.is_file():
+            return FileResponse(target, media_type="image/png")
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+
+    @app.api_route("/user.png", methods=["GET", "HEAD"])
+    async def user_avatar() -> Response:
+        target = env.STATIC_DIR / "user.png"
+        if target.is_file():
+            return FileResponse(target, media_type="image/png")
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+
+    @app.get("/cache/{path:path}")
+    async def serve_cache(path: str, user: Any = Depends(get_verified_user)) -> FileResponse:
+        root = env.CACHE_DIR.resolve()
+        candidate = (root / path).resolve()
+        if not str(candidate).startswith(str(root) + os.sep) or not candidate.is_file():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if not mime.startswith(("image/", "audio/", "video/")):
+            headers["Content-Disposition"] = f'attachment; filename="{candidate.name}"'
+        return FileResponse(candidate, media_type=mime, headers=headers)
+
+    @app.get("/api/tasks")
+    async def list_tasks(user: Any = Depends(get_admin_user)) -> dict[str, Any]:
+        reg = get_turn_registry()
+        tasks = reg.list_active_tasks() if hasattr(reg, "list_active_tasks") else []
+        return {"tasks": tasks}
+
+
+def _mount_static_dirs(app: FastAPI, *, static_dir: Path | None = None, frontend_dir: Path | None = None) -> None:
+    eff_static = static_dir or env.STATIC_DIR
+    if eff_static.is_dir():
+        app.mount("/static", StaticFiles(directory=str(eff_static)), name="static")
+    pyodide_dir = eff_static / "pyodide"
+    if pyodide_dir.is_dir():
+        app.mount("/pyodide", CORSStaticFiles(directory=str(pyodide_dir)), name="pyodide")
+    eff_frontend = frontend_dir or env.FRONTEND_BUILD_DIR
+    if eff_frontend.is_dir():
+        app.mount("/", SPAStaticFiles(directory=str(eff_frontend), html=True), name="spa")
+
+
+def create_app(*, static_dir: Path | None = None, frontend_dir: Path | None = None) -> FastAPI:
+    """Fabrique l'instance FastAPI/ASGI souveraine ECHO V7."""
+    application = FastAPI(
+        title="ECHO-UI",
+        docs_url="/docs" if env.ENV == "dev" else None,
+        openapi_url="/openapi.json" if env.ENV == "dev" else None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
+    application.state.startup_complete = False
+    application.state.redis = None
+    application.state.MODELS = {}
+    application.state.CHAT_COMPLETION_HANDLER = run_chat_completion_internal
+
+    @application.exception_handler(RecurrenceEvaluationTimeout)
+    async def _handle_recurrence_timeout(request: Request, exc: RecurrenceEvaluationTimeout) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=status.HTTP_400_BAD_REQUEST)
+
+    install_middlewares(application)
+    _register_core_routes(application)
+    application.include_router(auths_router, prefix="/api/v1/auths", tags=["auths"])
+    application.include_router(sessions_router, prefix="/api/v1/auths/sessions", tags=["sessions"])
+    application.include_router(mfa_router, prefix="/api/v1/auths/mfa", tags=["mfa"])
+    application.include_router(users_router, prefix="/api/v1/users", tags=["users"])
+    _mount_static_dirs(application, static_dir=static_dir, frontend_dir=frontend_dir)
+    return application
+
+
+app = create_app()

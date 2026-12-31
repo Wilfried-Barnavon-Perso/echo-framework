@@ -3,7 +3,7 @@
 > **ATTENTION AGENTS** : Ce document décrit le périmètre et la discipline de validation du dossier `ci/`, alignés sur [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ## 1. Inventaire Local
-- `audit_kiss_ssot.py` (`v7.0.0.5`) : audit AST deterministe KISS/SSOT exécuté en CI (Python 3.14), incluant `14-owui-libs/echo_paths.py`, `14-owui-libs/echo_host_store.py`, `14-owui-libs/echo_net_safety.py`, `14-owui-libs/echo_http.py`, `14-owui-libs/echo_tool_specs.py`, `14-owui-libs/echo_turn_engine.py` et `14-owui-libs/echo_scheduler.py` dans `extra_files`, les passes `# 7..# 10` historiques et les **5 gardes mécaniques AST V7** (`# 11` `audit_v7_layered_architecture`, `# 12` `audit_v7_no_private_cross_module_access`, `# 13` `audit_v7_modularity_loc_budget`, `# 14` `audit_v7_no_single_use_default_constants`, `# 15` `audit_v7_docs_version_parity`).
+- `audit_kiss_ssot.py` (`v7.0.0.6`) : audit AST deterministe KISS/SSOT exécuté en CI (Python 3.14), incluant `14-owui-libs/echo_paths.py`, `14-owui-libs/echo_host_store.py`, `14-owui-libs/echo_net_safety.py`, `14-owui-libs/echo_http.py`, `14-owui-libs/echo_tool_specs.py`, `14-owui-libs/echo_turn_engine.py` et `14-owui-libs/echo_scheduler.py` dans `extra_files`, les passes `# 7..# 10` historiques et les **5 gardes mécaniques AST V7** (`# 11` `audit_v7_layered_architecture`, `# 12` `audit_v7_no_private_cross_module_access`, `# 13` `audit_v7_modularity_loc_budget` avec `_V7_LOC_TRANSPLANTED_ECHO_BUDGETS`, `# 14` `audit_v7_no_single_use_default_constants`, `# 15` `audit_v7_docs_version_parity`).
 - `requirements-ci.txt` : dépendances Python des jobs CI.
 - `no_regress_tests/` :
   - Helpers partagés : `_test_isolation.py` (`sys.path`, `sys.modules`, `logging`), `_codex_test_helpers.py` et `_test_stubs.py`.
