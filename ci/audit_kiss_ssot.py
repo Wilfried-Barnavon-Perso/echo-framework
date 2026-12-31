@@ -4,16 +4,16 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 7.0.0.4
-description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5).
+version: 7.0.0.5
+description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.5: Lot V7-08b — Inclusion echo_paths.py dans extra_files et ajout des 5 gardes AST V7 (#11 étagement 3->2->1->0, #12 encapsulation inter-modules, #13 budget LOC, #14 anti-bloat DEFAULT_*, #15 parité doc 7.0.0.X).
 # 7.0.0.4: Lot V7-08 — Inclusion de 14-owui-libs/echo_scheduler.py dans extra_files.
 # 7.0.0.3: Lot V7-07 — Inclusion de 14-owui-libs/echo_turn_engine.py dans extra_files.
 # 7.0.0.2: Lot V7-05 — Inclusion de 14-owui-libs/echo_tool_specs.py dans extra_files.
 # 7.0.0.1: Lot V7-04 — Inclusion de 14-owui-libs/echo_net_safety.py et 14-owui-libs/echo_http.py dans extra_files.
-# 6.69.7.1: Garde LEGACY_CLIENT_FILE_PRESENT, interdiction import echo_gemini_client sur all_files et retrait smoke import legacy.
 
 from __future__ import annotations
 
@@ -32,6 +32,15 @@ LIBS_DIR = ROOT / "14-owui-libs"
 ENGINES_DIR = LIBS_DIR / "engines"
 
 MAX_LOC_ENGINE_FILE = 550
+V7_MAX_LOC_ECHO_SERVER_PY = 900
+V7_MAX_LOC_V7_UI_SVELTE = 600
+_V7_HEADER_VERSION_RE = re.compile(r"(?m)^(?:version:|VERSION\s*:)\s*(7\.0\.0\.\d+)\s*$")
+_V7_DEFAULT_CONST_RE = re.compile(r"^_?(?:[A-Z0-9_]*_)?DEFAULT_[A-Z0-9_]+$")
+_V7_DIRECT_FETCH_RE = re.compile(r"(?<![A-Za-z0-9_])fetch\s*\(")
+_V7_ECHO_MODULE_PREFIXES = ("echo_", "engines", "echo_server")
+_V7_DEFAULT_CONST_EXEMPT_FILES = frozenset({"echo_host_store.py", "echo_constants.py"})
+# Pont audio legacy V6 (v6.68.20.1) hébergeant APIRouter jusqu'à son découplage en V7-10.
+_V7_LAYER_APIROUTER_LEGACY_EXEMPT = frozenset({"echo_audio.py"})
 FORBIDDEN_LITERALS_OUTSIDE_CONTINUITY = (
     "thoughtSignature",
     "context_engineering_is_the_way_to_go",
@@ -340,6 +349,320 @@ def audit_no_legacy_events_status(repo_root: Path, errors: list[str]) -> int:
     return scanned
 
 
+def _strip_frontend_comments_and_strings(source: str) -> str:
+    return _FE_COMMENT_OR_STRING_RE.sub(" ", source)
+
+
+def _extract_v7_version(py_file: Path) -> str | None:
+    try:
+        head = py_file.read_text(encoding="utf-8", errors="ignore")[:1500]
+    except OSError:
+        return None
+    match = _V7_HEADER_VERSION_RE.search(head)
+    return match.group(1) if match else None
+
+
+def _is_v7_echo_module_name(mod_name: str) -> bool:
+    if not mod_name:
+        return False
+    parts = mod_name.split(".")
+    return any(p.startswith(_V7_ECHO_MODULE_PREFIXES) for p in parts)
+
+
+def _iter_v7_python_targets(repo_root: Path, *, include_host_store: bool = True) -> list[Path]:
+    """Liste les fichiers Python V7 (14-owui-libs/ en 7.0.0.X et backend/echo_server/)."""
+    targets: list[Path] = []
+    libs_dir = repo_root / "14-owui-libs"
+    if libs_dir.is_dir():
+        for pyf in sorted(libs_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            if not include_host_store and pyf.name in _V7_DEFAULT_CONST_EXEMPT_FILES:
+                continue
+            if _extract_v7_version(pyf) is not None:
+                targets.append(pyf)
+    echo_server_dir = repo_root / "16-docker-echo-webui" / "backend" / "echo_server"
+    if echo_server_dir.is_dir():
+        for pyf in sorted(echo_server_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            targets.append(pyf)
+    return targets
+
+
+def _extract_dunder_all_names(tree: ast.Module) -> set[str]:
+    exported: set[str] = set()
+    for stmt in tree.body:
+        target_name = ""
+        value: ast.AST | None = None
+        if isinstance(stmt, ast.Assign):
+            for t in stmt.targets:
+                if isinstance(t, ast.Name) and t.id == "__all__":
+                    target_name = "__all__"
+                    value = stmt.value
+                    break
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id == "__all__":
+                target_name = "__all__"
+                value = stmt.value
+        if target_name == "__all__" and isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            for elt in value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    exported.add(elt.value)
+    return exported
+
+
+def audit_v7_layered_architecture(repo_root: Path, errors: list[str]) -> int:
+    """Pass #11 : vérifie l'étagement unidirectionnel V7 (3 -> 2 -> 1 -> 0)."""
+    scanned = 0
+    # 1. 14-owui-libs/ interdit echo_server et fastapi.APIRouter
+    libs_dir = repo_root / "14-owui-libs"
+    if libs_dir.is_dir():
+        for pyf in sorted(libs_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            rel = pyf.relative_to(repo_root).as_posix()
+            try:
+                tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            except (OSError, SyntaxError) as exc:
+                errors.append(f"V7_LAYER_PARSE_ERROR: {rel}: {exc}")
+                continue
+            scanned += 1
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "echo_server" or alias.name.startswith(("echo_server.", "backend.echo_server")):
+                            errors.append(f"V7_LAYER_LIBS_ECHO_SERVER_IMPORT: {rel}:{node.lineno} ({alias.name})")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "echo_server" or mod.startswith(("echo_server.", "backend.echo_server")):
+                        errors.append(f"V7_LAYER_LIBS_ECHO_SERVER_IMPORT: {rel}:{node.lineno} ({mod})")
+                    elif mod == "fastapi" or mod.startswith("fastapi."):
+                        if pyf.name not in _V7_LAYER_APIROUTER_LEGACY_EXEMPT and any(
+                            alias.name == "APIRouter" for alias in node.names
+                        ):
+                            errors.append(f"V7_LAYER_LIBS_APIROUTER_FORBIDDEN: {rel}:{node.lineno}")
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "APIRouter"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "fastapi"
+                    and pyf.name not in _V7_LAYER_APIROUTER_LEGACY_EXEMPT
+                ):
+                    errors.append(f"V7_LAYER_LIBS_APIROUTER_FORBIDDEN: {rel}:{node.lineno}")
+
+    # 2. backend/echo_server/ interdit sqlite3 et appel/import direct open_webui_db
+    echo_server_dir = repo_root / "16-docker-echo-webui" / "backend" / "echo_server"
+    if echo_server_dir.is_dir():
+        for pyf in sorted(echo_server_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            rel = pyf.relative_to(repo_root).as_posix()
+            try:
+                tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            except (OSError, SyntaxError) as exc:
+                errors.append(f"V7_LAYER_PARSE_ERROR: {rel}: {exc}")
+                continue
+            scanned += 1
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "sqlite3" or alias.name.startswith("sqlite3."):
+                            errors.append(f"V7_LAYER_SERVER_SQLITE3_FORBIDDEN: {rel}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "sqlite3" or mod.startswith("sqlite3."):
+                        errors.append(f"V7_LAYER_SERVER_SQLITE3_FORBIDDEN: {rel}:{node.lineno}")
+                    if any(alias.name == "open_webui_db" for alias in node.names):
+                        errors.append(f"V7_LAYER_SERVER_OPEN_WEBUI_DB_FORBIDDEN: {rel}:{node.lineno}")
+                elif isinstance(node, ast.Name) and node.id == "open_webui_db":
+                    errors.append(f"V7_LAYER_SERVER_OPEN_WEBUI_DB_FORBIDDEN: {rel}:{node.lineno}")
+                elif isinstance(node, ast.Attribute) and node.attr == "open_webui_db":
+                    errors.append(f"V7_LAYER_SERVER_OPEN_WEBUI_DB_FORBIDDEN: {rel}:{node.lineno}")
+
+    # 3. v7_ui/**/*.svelte interdit tout appel direct fetch(
+    v7_ui_dir = repo_root / "16-docker-echo-webui" / "v7_ui"
+    if v7_ui_dir.is_dir():
+        for sf in sorted(v7_ui_dir.rglob("*.svelte")):
+            rel = sf.relative_to(repo_root).as_posix()
+            try:
+                raw = sf.read_text(encoding="utf-8")
+            except OSError as exc:
+                errors.append(f"V7_LAYER_SVELTE_READ_ERROR: {rel}: {exc}")
+                continue
+            scanned += 1
+            clean = _strip_frontend_comments_and_strings(raw)
+            match = _V7_DIRECT_FETCH_RE.search(clean)
+            if match:
+                lineno = clean.count("\n", 0, match.start()) + 1
+                errors.append(f"V7_LAYER_SVELTE_DIRECT_FETCH_FORBIDDEN: {rel}:{lineno}")
+    return scanned
+
+
+def audit_v7_no_private_cross_module_access(repo_root: Path, errors: list[str]) -> int:
+    """Pass #12 : interdit tout accès module._priv ou Symbole._priv inter-modules ECHO dans V7."""
+    targets = _iter_v7_python_targets(repo_root, include_host_store=True)
+    scanned = 0
+    for pyf in targets:
+        rel = pyf.relative_to(repo_root).as_posix()
+        try:
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"V7_PRIVATE_ACCESS_PARSE_ERROR: {rel}: {exc}")
+            continue
+        scanned += 1
+        echo_imported_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if _is_v7_echo_module_name(alias.name):
+                        bound = alias.asname or alias.name.split(".")[0]
+                        echo_imported_names.add(bound)
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if node.level > 0 or _is_v7_echo_module_name(mod):
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        bound = alias.asname or alias.name
+                        echo_imported_names.add(bound)
+        if not echo_imported_names:
+            continue
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in echo_imported_names
+                and node.value.id not in ("self", "cls")
+                and node.attr.startswith("_")
+                and not node.attr.startswith("__")
+            ):
+                errors.append(
+                    f"V7_PRIVATE_CROSS_MODULE_ACCESS: {rel}:{node.lineno}: {node.value.id}.{node.attr}"
+                )
+    return scanned
+
+
+def audit_v7_modularity_loc_budget(repo_root: Path, errors: list[str]) -> int:
+    """Pass #13 : plafonds LOC sur backend/echo_server/*.py (900) et v7_ui/*.svelte (600)."""
+    scanned = 0
+    echo_server_dir = repo_root / "16-docker-echo-webui" / "backend" / "echo_server"
+    if echo_server_dir.is_dir():
+        for pyf in sorted(echo_server_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            rel = pyf.relative_to(repo_root).as_posix()
+            loc = len(pyf.read_text(encoding="utf-8", errors="ignore").splitlines())
+            scanned += 1
+            if loc > V7_MAX_LOC_ECHO_SERVER_PY:
+                errors.append(
+                    f"V7_ECHO_SERVER_LOC_BUDGET_EXCEEDED: {rel} ({loc} > {V7_MAX_LOC_ECHO_SERVER_PY})"
+                )
+    v7_ui_dir = repo_root / "16-docker-echo-webui" / "v7_ui"
+    if v7_ui_dir.is_dir():
+        for sf in sorted(v7_ui_dir.rglob("*.svelte")):
+            rel = sf.relative_to(repo_root).as_posix()
+            loc = len(sf.read_text(encoding="utf-8", errors="ignore").splitlines())
+            scanned += 1
+            if loc > V7_MAX_LOC_V7_UI_SVELTE:
+                errors.append(
+                    f"V7_UI_SVELTE_LOC_BUDGET_EXCEEDED: {rel} ({loc} > {V7_MAX_LOC_V7_UI_SVELTE})"
+                )
+    return scanned
+
+
+def audit_v7_no_single_use_default_constants(repo_root: Path, errors: list[str]) -> int:
+    """Pass #14 : rejette les constantes DEFAULT_* utilisées <= 1 fois hors __all__ (echo_host_store exempté)."""
+    targets = _iter_v7_python_targets(repo_root, include_host_store=False)
+    scanned = 0
+    for pyf in targets:
+        rel = pyf.relative_to(repo_root).as_posix()
+        try:
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"V7_DEFAULT_CONST_PARSE_ERROR: {rel}: {exc}")
+            continue
+        scanned += 1
+        exported = _extract_dunder_all_names(tree)
+        load_counts: dict[str, int] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                load_counts[node.id] = load_counts.get(node.id, 0) + 1
+        for stmt in tree.body:
+            assigned: list[tuple[str, int]] = []
+            if isinstance(stmt, ast.Assign):
+                for t in stmt.targets:
+                    if isinstance(t, ast.Name):
+                        assigned.append((t.id, stmt.lineno))
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                assigned.append((stmt.target.id, stmt.lineno))
+            for name, lineno in assigned:
+                if name in exported:
+                    continue
+                if _V7_DEFAULT_CONST_RE.match(name):
+                    uses = load_counts.get(name, 0)
+                    if uses <= 1:
+                        errors.append(
+                            f"V7_SINGLE_USE_DEFAULT_CONSTANT: {rel}:{lineno}: {name} (uses={uses})"
+                        )
+    return scanned
+
+
+def audit_v7_docs_version_parity(repo_root: Path, errors: list[str]) -> int:
+    """Pass #15 : vérifie que chaque module 7.0.0.X est référencé avec sa version exacte dans son AGENTS.md local."""
+    checks: list[tuple[Path, str, Path]] = []
+    libs_dir = repo_root / "14-owui-libs"
+    libs_agents = libs_dir / "AGENTS.md"
+    if libs_dir.is_dir():
+        for pyf in sorted(libs_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            ver = _extract_v7_version(pyf)
+            if ver is not None:
+                checks.append((pyf, ver, libs_agents))
+
+    echo_server_dir = repo_root / "16-docker-echo-webui" / "backend" / "echo_server"
+    if echo_server_dir.is_dir():
+        server_agents = echo_server_dir / "AGENTS.md"
+        if not server_agents.is_file():
+            server_agents = repo_root / "16-docker-echo-webui" / "AGENTS.md"
+        for pyf in sorted(echo_server_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts:
+                continue
+            ver = _extract_v7_version(pyf)
+            if ver is not None:
+                checks.append((pyf, ver, server_agents))
+
+    audit_py = repo_root / "ci" / "audit_kiss_ssot.py"
+    if audit_py.is_file():
+        audit_ver = _extract_v7_version(audit_py)
+        if audit_ver is not None:
+            checks.append((audit_py, audit_ver, repo_root / "ci" / "AGENTS.md"))
+
+    agents_cache: dict[Path, str] = {}
+    for pyf, ver, agents_path in checks:
+        rel = pyf.relative_to(repo_root).as_posix()
+        agents_rel = agents_path.relative_to(repo_root).as_posix()
+        if agents_path not in agents_cache:
+            agents_cache[agents_path] = (
+                agents_path.read_text(encoding="utf-8", errors="ignore")
+                if agents_path.is_file()
+                else ""
+            )
+        doc_text = agents_cache[agents_path]
+        fname_esc = re.escape(pyf.name)
+        ver_esc = re.escape(ver)
+        # Tolère une courte proximité entre nom de fichier et version sur la même ligne.
+        same_line_re = re.compile(
+            rf"(?:{fname_esc}[^\n]{{0,120}}?\bv?{ver_esc}\b|\bv?{ver_esc}\b[^\n]{{0,120}}?{fname_esc})"
+        )
+        if not doc_text or not same_line_re.search(doc_text):
+            errors.append(
+                f"V7_DOC_VERSION_PARITY_MISSING: {rel}: version {ver} absente ou désynchronisée dans {agents_rel}"
+            )
+    return len(checks)
+
+
 def main() -> int:
     errors: list[str] = []
     engine_files = sorted(ENGINES_DIR.rglob("*.py"))
@@ -355,6 +678,7 @@ def main() -> int:
     extra_files = [
         LIBS_DIR / "echo_rag.py",
         LIBS_DIR / "echo_constants.py",
+        LIBS_DIR / "echo_paths.py",
         LIBS_DIR / "echo_crypto.py",
         LIBS_DIR / "echo_db_schema.py",
         LIBS_DIR / "echo_host_store.py",
@@ -694,11 +1018,20 @@ def main() -> int:
     # 10. Garde protocole EchoEvents : zéro appel legacy .status() hors echo_events.py
     audited_events_status = audit_no_legacy_events_status(ROOT, errors)
 
+    # 11..15. Gardes mécaniques AST V7 (V7-08b)
+    audited_v7_layers = audit_v7_layered_architecture(ROOT, errors)
+    audited_v7_priv = audit_v7_no_private_cross_module_access(ROOT, errors)
+    audited_v7_loc = audit_v7_modularity_loc_budget(ROOT, errors)
+    audited_v7_defaults = audit_v7_no_single_use_default_constants(ROOT, errors)
+    audited_v7_doc_parity = audit_v7_docs_version_parity(ROOT, errors)
+
     print(
         f"Audited {len(engine_files)} engine files + {len(extra_files)} core files "
         f"+ {len(ui_lot6_files)} UI Lot 6 files + {audited_ui_agnostic} UI agnostic files "
         f"+ {audited_echo_frontend} sovereign UI Apache 2.0 files "
-        f"+ {audited_events_status} EchoEvents status files."
+        f"+ {audited_events_status} EchoEvents status files "
+        f"+ V7 AST guards (layers={audited_v7_layers}, encap={audited_v7_priv}, "
+        f"loc={audited_v7_loc}, defaults={audited_v7_defaults}, doc_parity={audited_v7_doc_parity})."
     )
     if errors:
         print("AUDIT_FAIL:")

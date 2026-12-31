@@ -844,7 +844,10 @@ class TestLot7SealingAndDocs(unittest.TestCase):
             self.assertLessEqual(loc, max_loc, f"{ef} exceeds {max_loc} LOC ({loc})")
 
     def test_66_components_history_sealing(self) -> None:
-        ver_re = re.compile(r"^(?:version:|VERSION\s*:)\s*(6\.(?:51\.3\.\d+|5[2-9]\.\d+\.\d+|[6-9]\d\.\d+\.\d+))\s*$", re.MULTILINE)
+        ver_re = re.compile(
+            r"^(?:version:|VERSION\s*:)\s*(6\.(?:51\.3\.\d+|5[2-9]\.\d+\.\d+|[6-9]\d\.\d+\.\d+)|7\.0\.0\.\d+)\s*$",
+            re.MULTILINE,
+        )
         entry_re = re.compile(r"^#\s*\d+\.\d+(?:\.\d+)*\s*:")
         sealed = []
 

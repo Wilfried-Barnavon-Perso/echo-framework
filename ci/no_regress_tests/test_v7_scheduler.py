@@ -48,25 +48,6 @@ FORBIDDEN_IMPORT_ROOTS = frozenset(
     }
 )
 
-EXPECTED_TOP_LEVEL_CONSTANTS = (
-    "NS_PER_SECOND",
-    "NS_PER_MINUTE",
-    "SCHEDULER_POLL_INTERVAL",
-    "TIMER_POLL_INTERVAL",
-    "CALENDAR_ALERT_LOOKAHEAD_MINUTES",
-    "RRULE_TIMEOUT_SECONDS",
-    "CALENDAR_EXPAND_MAX_INSTANCES",
-    "AUTOMATION_QUEUE_MAX_WAIT_SEC",
-    "AUTOMATION_JWT_TOKEN_TYPE",
-    "AUTOMATION_TARGET_CHAT",
-    "AUTOMATION_TARGET_NEW_CHAT",
-    "AUTOMATION_TARGET_EXISTING_CHAT",
-    "AUTOMATION_TARGET_PERSISTENT_CHAT",
-    "AUTOMATION_TARGET_CHANNEL",
-    "CALENDAR_ALERT_EVENT_TYPE",
-    "AUTOMATION_FAILED_EVENT_TYPE",
-)
-
 _ISOLATION_GUARD = ModuleIsolationGuard()
 echo_scheduler: Any = None
 echo_host_store: Any = None
@@ -261,13 +242,6 @@ class TestV7SchedulerStaticGuards(unittest.TestCase):
                     if "event" in recv.lower():
                         violations.append(f"L{node.lineno}: {recv}.status(...)")
         self.assertEqual(violations, [], f"Violations Pass #10: {violations}")
-
-    def test_named_constants_present(self) -> None:
-        for name in EXPECTED_TOP_LEVEL_CONSTANTS:
-            self.assertTrue(
-                hasattr(echo_scheduler, name),
-                f"Constante SSOT manquante dans echo_scheduler.py: {name}",
-            )
 
     def test_spdx_utf8_lf_and_antifragile_fifo(self) -> None:
         for path in (SCHEDULER_PATH, TEST_PATH, AUDIT_PATH):
@@ -515,7 +489,7 @@ class TestV7SchedulerExecutionFifoAndTargets(_BaseSchedulerDbTestCase):
         runs = await echo_host_store.HostAutomationRuns.get_by_automation(auto.id)
         stale_after = next(r for r in runs if r.id == stale_run.id)
         self.assertEqual(stale_after.status, echo_scheduler.AUTOMATION_RUN_STATUS_ERROR)
-        self.assertEqual(stale_after.error, echo_scheduler.AUTOMATION_ERR_INTERRUPTED)
+        self.assertEqual(stale_after.error, "Interrupted by server restart")
         self.assertEqual(len(called), 1)
 
     async def test_coalescing_and_owner_authorization_and_jwt(self) -> None:
@@ -661,7 +635,7 @@ class TestV7SchedulerExecutionFifoAndTargets(_BaseSchedulerDbTestCase):
             auto_stale.id, echo_scheduler.AUTOMATION_RUN_STATUS_QUEUED, chat_id=chat.id
         )
         expired_ts = time.time_ns() - (
-            (echo_scheduler.AUTOMATION_QUEUE_MAX_WAIT_SEC + 60) * echo_scheduler.NS_PER_SECOND
+            (echo_constants.ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC + 60) * echo_constants.NS_PER_SECOND
         )
         with echo_host_store.open_webui_db(readonly=False) as conn:
             conn.execute(

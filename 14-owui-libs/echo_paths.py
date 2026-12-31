@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Paths
 author: Wilfried BARNAVON
-version: 6.61.3.2
+version: 7.0.0.1
 description: Résolution des chemins absolus du système.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-08b — Ajout du helper public thread-safe is_chat_clone_locked() remplaçant l'accès privé inter-module _CHAT_CLONE_LOCKS.
 # 6.61.3.2: Ajout ECHO_ADMIN_CRED_UID, ECHO_SYSTEM_ENGINES_ROOT et resolve_admin_engines_root() isolé sous users_root en tests.
 # 6.52.9.2: Rejet explicite ValueError dans scope_subagent_sandbox_path en écriture sur phx_* étranger ou autre sub_sid connu (paramètre known_sub_sids).
 # 6.52.9.1: Paramètre group_id dans scope_subagent_sandbox_path (partage collaboratif phx_* et garde anti-collision inter-Phalanges).
 # 6.23.10.1: Paramètre allow_existing dans scope_subagent_sandbox_path (cohérence read/edit/delete racine sandbox vs isolation stricte create).
-# 6.21.9.1: Migration de _CHAT_CLONE_LOCKS, _CODEX_LOCKS et _SKILL_LOCKS vers weakref.WeakValueDictionary protégés par _PATHS_LOCK.
 import os
 import re
 import json
@@ -103,6 +103,15 @@ def get_chat_clone_lock(chat_id: str) -> asyncio.Lock:
             lock = asyncio.Lock()
             _CHAT_CLONE_LOCKS[chat_id] = lock
         return lock
+
+
+def is_chat_clone_locked(chat_id: str) -> bool:
+    """Retourne True si un clonage de session est actuellement verrouillé pour chat_id."""
+    if not chat_id:
+        return False
+    with _PATHS_LOCK:
+        lock = _CHAT_CLONE_LOCKS.get(chat_id)
+    return bool(lock is not None and lock.locked())
 
 
 async def wait_for_chat_clone(chat_id: str, timeout: float = 10.0) -> None:

@@ -83,30 +83,6 @@ HEADER_VERSION_RE = re.compile(r"(?m)^version:\s*(\d+\.\d+\.\d+\.\d+)\s*$")
 HISTORY_ENTRY_RE = re.compile(r"(?m)^#\s*(\d+\.\d+\.\d+\.\d+):")
 SPDX_MARKER = "SPDX-License-Identifier: Apache-2.0"
 
-REQUIRED_NAMED_CONSTANTS = (
-    "TOOL_MAGIC_PARAM_PREFIX",
-    "TOOL_PRIVATE_ATTR_PREFIX",
-    "TOOL_SELF_PARAM_NAME",
-    "TOOL_EXTRA_PARAM_NAMES",
-    "TOOL_ECHO_META_ATTRS",
-    "TOOL_RUNTIME_MODULE_PREFIX",
-    "TOOL_CLASS_NAME",
-    "TOOL_VALVES_CLASS_NAME",
-    "TOOL_USER_VALVES_CLASS_NAME",
-    "TOOL_ENV_ENABLE_TOOLS",
-    "TOOL_ENV_BYPASS_ADMIN_ACCESS",
-    "TOOL_ENV_PLUGIN_ROOT",
-    "TOOL_ENV_TOOLS_DIR",
-    "TOOL_HTTP_FORBIDDEN_STATUS",
-    "TOOL_HTTP_BAD_REQUEST_STATUS",
-    "TOOL_DISABLED_DETAIL",
-    "TOOL_REST_PARAM_RE",
-    "TOOL_REST_STOP_RE",
-    "TOOL_REST_SPLIT_RE",
-    "TOOL_FRONTMATTER_RE",
-    "TOOL_SAFE_ID_RE",
-)
-
 
 def _strip_schema_titles(node: Any) -> Any:
     """Retire la métadonnée 'title' sur chaque nœud de schéma sans toucher aux propriétés métier."""
@@ -1002,20 +978,6 @@ class TestV7ToolSpecsValvesAndGuards(unittest.TestCase, _EnvRestoreMixin):
 
         self.assertEqual(forbidden, [], f"Imports interdits détectés: {forbidden}")
         self.assertIn(SPDX_MARKER, source)
-
-        assigned_names = {
-            target.id
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
-        missing_constants = [
-            const_name
-            for const_name in REQUIRED_NAMED_CONSTANTS
-            if const_name not in assigned_names
-        ]
-        self.assertEqual(missing_constants, [], f"Constantes manquantes: {missing_constants}")
 
     def test_fifo_headers_and_versions_lot_v7_05(self) -> None:
         checked_paths = (

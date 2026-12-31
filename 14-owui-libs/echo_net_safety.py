@@ -4,11 +4,12 @@
 """
 title: ECHO Network Safety (Anti-SSRF)
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Module anti-SSRF souverain (Apache 2.0) : validation RFC 3986 stdlib, dé-encapsulation IPv6, filtrage hôte/CIDR, DNS pinning aiohttp/httpx et garde Content-Encoding.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08b — Déclaration explicite de __all__ exposant les constantes et fonctions SSOT publiques.
 # 7.0.0.1: Lot V7-04 — Création Clean Room Apache 2.0 du module anti-SSRF souverain (SD1.3 / F-D1-41) : validation RFC 3986 stdlib pure, dé-encapsulation IPv6, DNS pinning aiohttp/httpx, assert_identity_encoding, zéro requests/validators/open_webui.
 
 from __future__ import annotations
@@ -548,3 +549,26 @@ def get_ssrf_safe_httpx_client(
         follow_redirects=False,
         event_hooks={"request": [_verify_httpx_request_ssrf]},
     )
+
+
+__all__ = [
+    "SSRF_MAX_URL_LENGTH",
+    "SSRF_ALLOWED_SCHEMES",
+    "SSRF_INTERNAL_HOSTNAMES",
+    "SSRF_INTERNAL_SUFFIXES",
+    "SSRF_INTERNAL_PREFIXES",
+    "SSRF_DEFAULT_TIMEOUT_SEC",
+    "SSRF_REDIRECT_STATUS_CODES",
+    "SSRF_DEFAULT_MAX_REDIRECTS",
+    "SSRF_IDENTITY_ENCODINGS",
+    "is_host_blocked",
+    "is_host_allowed",
+    "is_identity_encoding",
+    "assert_identity_encoding",
+    "resolve_hostname",
+    "validate_url",
+    "async_validate_url",
+    "safe_validate_urls",
+    "get_ssrf_safe_session",
+    "get_ssrf_safe_httpx_client",
+]

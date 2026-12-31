@@ -4,11 +4,12 @@
 """
 title: ECHO Tool Specs & Binding
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Extraction OpenAPI/JSON Schema Pydantic v2 pur, binding closures @echo_tool, gestion Valves et chargement disque hot-reload (SD2.1).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08b — Purge des 4 micro-constantes TOOL_DEFAULT_* à usage unique.
 # 7.0.0.1: Lot V7-05 (SD2.1) — Création Clean Room Apache-2.0 : extraction specs Pydantic v2 pur sans langchain_core, bind_tool_callable, load_tools_for_turn/get_tools, validate_valves, resolve_valves_schema_options et chargement disque st_mtime_ns.
 
 from __future__ import annotations
@@ -122,10 +123,6 @@ TOOL_ENV_ENABLE_TOOLS = "ENABLE_TOOLS"
 TOOL_ENV_BYPASS_ADMIN_ACCESS = "BYPASS_ADMIN_ACCESS_CONTROL"
 TOOL_ENV_PLUGIN_ROOT = "ECHO_PLUGIN_ROOT"
 TOOL_ENV_TOOLS_DIR = "ECHO_TOOLS_DIR"
-TOOL_DEFAULT_ENABLE_TOOLS = "true"
-TOOL_DEFAULT_BYPASS_ADMIN_ACCESS = "false"
-TOOL_DEFAULT_PLUGIN_ROOT = "/opt/ECHO"
-TOOL_DEFAULT_SUBDIR = "owui-tools"
 TOOL_DEV_FALLBACK_SUBDIR = "12-owui-tools"
 TOOL_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 TOOL_ADMIN_ROLE = "admin"
@@ -400,8 +397,8 @@ def resolve_tool_path(
         env_tools_dir = os.environ.get(TOOL_ENV_TOOLS_DIR)
         if env_tools_dir:
             candidates.append(Path(env_tools_dir))
-        plugin_root = Path(os.environ.get(TOOL_ENV_PLUGIN_ROOT, TOOL_DEFAULT_PLUGIN_ROOT))
-        candidates.append(plugin_root / TOOL_DEFAULT_SUBDIR)
+        plugin_root = Path(os.environ.get(TOOL_ENV_PLUGIN_ROOT, "/opt/ECHO"))
+        candidates.append(plugin_root / "owui-tools")
         repo_fallback = Path(__file__).resolve().parent.parent / TOOL_DEV_FALLBACK_SUBDIR
         candidates.append(repo_fallback)
 
@@ -993,7 +990,7 @@ async def load_tools_for_turn(
 ) -> dict[str, dict[str, Any]]:
     """Charge, contrôle les ACL, hydrate Valves/UserValves et lie les outils d'un tour."""
     tools_enabled = (
-        _is_env_truthy(TOOL_ENV_ENABLE_TOOLS, TOOL_DEFAULT_ENABLE_TOOLS)
+        _is_env_truthy(TOOL_ENV_ENABLE_TOOLS, "true")
         if enable_tools is None
         else enable_tools
     )
@@ -1009,7 +1006,7 @@ async def load_tools_for_turn(
         return {}
 
     bypass_admin = (
-        _is_env_truthy(TOOL_ENV_BYPASS_ADMIN_ACCESS, TOOL_DEFAULT_BYPASS_ADMIN_ACCESS)
+        _is_env_truthy(TOOL_ENV_BYPASS_ADMIN_ACCESS, "false")
         if bypass_admin_access_control is None
         else bypass_admin_access_control
     )

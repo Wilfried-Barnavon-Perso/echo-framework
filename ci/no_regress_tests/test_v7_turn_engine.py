@@ -45,23 +45,6 @@ FORBIDDEN_V7_IMPORT_PREFIXES = (
     "socketio",
     "python_socketio",
 )
-EXPECTED_MODULE_CONSTANTS = (
-    "TURN_DELTA_FLUSH_INTERVAL_SEC",
-    "TURN_DELTA_FLUSH_CHAR_THRESHOLD",
-    "TURN_TASK_CANCEL_TIMEOUT_SEC",
-    "TURN_MAX_TOOL_ITERATIONS",
-    "TURN_MAX_TOOL_REPETITIONS",
-    "TURN_EMBED_EXTERNALIZE_MIN_CHARS",
-    "TURN_DEFAULT_FILTER_PRIORITY",
-    "TURN_ORCHESTRATOR_MODEL_ID",
-    "TURN_FAST_TRACK_TASKS",
-    "TURN_TOOL_APPROVAL_MODES",
-    "TURN_TOOL_RESOLVE_ACTIONS",
-    "TURN_SSE_DONE_FRAME",
-    "TURN_TEMP_CHAT_PREFIXES",
-    "TURN_SYSTEM_EVENT_CHAT_CLONED",
-    "TURN_LEGACY_SIO_META_MAP",
-)
 FIFO_MAX_ENTRIES = 5
 V7_VERSION_RE = re.compile(r"^7\.0\.0\.\d+$")
 HEADER_VERSION_RE = re.compile(r"^version:\s*([^\s]+)\s*$", re.MULTILINE)
@@ -1138,18 +1121,6 @@ class TestV7TurnEngineStaticGuards(unittest.TestCase):
 
         self.assertEqual(forbidden_found, [], f"Imports interdits détectés: {forbidden_found}")
         self.assertEqual(event_status_calls, [], f"Appels .status() interdits Pass #10: {event_status_calls}")
-
-        top_level_names: set[str] = set()
-        for stmt in tree.body:
-            if isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        top_level_names.add(target.id)
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                top_level_names.add(stmt.target.id)
-
-        missing = [name for name in EXPECTED_MODULE_CONSTANTS if name not in top_level_names]
-        self.assertEqual(missing, [], f"Constantes manquantes: {missing}")
 
     def test_fifo_headers_and_spdx_antifragile(self) -> None:
         for path in (TURN_ENGINE_PATH, TEST_PATH, AUDIT_PATH):

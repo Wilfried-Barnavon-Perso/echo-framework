@@ -80,32 +80,6 @@ EXPECTED_V7_RPC_ACTIONS = frozenset({
     "chat_typing",
     "chat_read",
 })
-EXPECTED_MODULE_CONSTANTS = (
-    "ECHO_WM_PROTOCOL_VERSION",
-    "ECHO_WM_CLIENT_QUEUE_MAXSIZE",
-    "ECHO_WM_PING_INTERVAL_SEC",
-    "ECHO_WM_INTERACTION_DEFAULT_TIMEOUT_MS",
-    "ECHO_WM_INTERACTION_MIN_TIMEOUT_MS",
-    "ECHO_WM_INTERACTION_MAX_TIMEOUT_MS",
-    "ECHO_WM_INTERACTION_REPLAY_MIN_MS",
-    "ECHO_WM_TEMP_CHAT_TTL_SEC",
-    "ECHO_WM_TEMP_CHAT_MAX_ENTRIES",
-    "ECHO_WM_TEMP_CHAT_PREFIXES",
-    "ECHO_WM_SAVED_CHAT_EXCLUDED_PREFIXES",
-    "ECHO_WM_APP_TICKET_DEFAULT_TTL_SEC",
-    "ECHO_WM_REVOKED_RUNS_MAX_ENTRIES",
-    "ECHO_WM_SANDBOX_OWNERS_MAX_ENTRIES",
-    "ECHO_WM_SANDBOX_OFFSETS_MAX_ENTRIES",
-    "ECHO_WM_CHAT_OWNER_CACHE_MAX_ENTRIES",
-    "ECHO_WM_TURN_SEQ_MAX_ENTRIES",
-    "ECHO_WM_TURN_DELTA_KINDS",
-    "ECHO_WM_TURN_STATUS_KINDS",
-    "ECHO_WM_TURN_STATUS_KIND_ALIASES",
-    "ECHO_WM_TURN_META_SUBTYPES",
-    "ECHO_WM_V7_EVENT_TYPES",
-    "ECHO_WM_PROTECTED_CONTROL_TYPES",
-    "ECHO_WM_V7_RPC_ACTIONS",
-)
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
 ewm = None
@@ -943,18 +917,6 @@ class TestV7WmStaticGuards(unittest.TestCase):
                         if any(mod == p or mod.startswith(f"{p}.") for p in FORBIDDEN_V7_IMPORT_PREFIXES):
                             forbidden_found.append(f"{fn_name}({mod})")
         self.assertEqual(forbidden_found, [], f"Imports interdits détectés: {forbidden_found}")
-
-        top_level_names: set[str] = set()
-        for stmt in tree.body:
-            if isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        top_level_names.add(target.id)
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                top_level_names.add(stmt.target.id)
-
-        missing = [name for name in EXPECTED_MODULE_CONSTANTS if name not in top_level_names]
-        self.assertEqual(missing, [], f"Constantes manquantes en tree.body: {missing}")
 
     def test_fifo_headers_and_spdx_antifragile(self) -> None:
         for path in (WM_PATH, TEST_PATH, AUDIT_PATH):

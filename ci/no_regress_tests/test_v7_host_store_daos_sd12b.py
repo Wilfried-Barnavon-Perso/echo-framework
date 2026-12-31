@@ -567,6 +567,9 @@ class TestV7HostChatMessagesAndChats(_HostStoreSD12bBase):
         self.assertEqual(len(cfs), 1)
         self.assertEqual(len(linked_calls), 1)
         self.assertEqual(linked_calls[0]["file_id"], "fil1")
+        self.assertEqual(linked_calls[0]["orig_name"], "doc.txt")
+        self.assertIn("mime", linked_calls[0])
+        self.assertEqual(linked_calls[0]["message_id"], "msg_q")
 
         # Partage cloisonné propriétaire
         await ehs.HostChats.insert_chat_files("c_other", None, ["fil1"], "u2")

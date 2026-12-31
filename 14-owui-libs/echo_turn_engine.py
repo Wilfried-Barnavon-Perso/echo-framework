@@ -2,12 +2,13 @@
 """
 title: ECHO Turn Engine (V7 Clean Room)
 author: ECHO Team
-version: 7.0.0.2
+version: 7.0.0.3
 license: Apache-2.0
 description: Moteur souverain de cycle de tour ECHO V7 (EchoTurnRegistry, pipeline Inlet/Outlet, Pipe.pipe, outils Semaphore(5), Approval Gate, Fast-Track, EchoSystemEventBus, SSE OpenAI).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.3: Lot V7-08b — Purge des 4 micro-constantes TURN_DEFAULT_* à usage unique et des 3 constantes inutilisées hors __all__.
 # 7.0.0.2: Lot V7-08 — Sortie de _trigger_post_turn_drain hors verrou get_chat_turn_lock (anti-deadlock post-tour, garde if not paused_for_approval).
 # 7.0.0.1: Lot V7-07 (SD2.2) — Création Clean Room Apache-2.0 du moteur de tour unifié ECHO V7.
 
@@ -118,21 +119,14 @@ TURN_PERSISTED_STATUS_KINDS: frozenset[str] = frozenset({"major", "error"})
 TURN_STATUS_KIND_ALIASES: dict[str, str] = {"clear_running": "running_clear"}
 TURN_IMAGE_DATA_URI_PREFIX: str = "data:image/"
 TURN_HTTP_URL_PREFIXES: tuple[str, ...] = ("http://", "https://")
-TURN_DEFAULT_EXTENSION: str = "bin"
-TURN_DEFAULT_IMAGE_EXTENSION: str = "png"
-TURN_DEFAULT_CONTENT_TYPE: str = "application/octet-stream"
 TURN_MIN_PARALLEL_TOOLS: int = 1
 TURN_AUTOMATION_BLOCKED_MSG: str = (
     "Interaction bloquée : exécution automatisée sans opérateur interactif."
 )
-TURN_RECOVER_FENCE_TAG: str = "tool_call"
 TURN_TOOL_DEFAULT_ARGS_JSON: str = "{}"
 TURN_TASK_PLACEHOLDER_TYPE: str = "{{TYPE}}"
 TURN_TASK_PLACEHOLDER_PROMPT: str = "{{PROMPT}}"
 TURN_TASK_PLACEHOLDER_MESSAGES: str = "{{MESSAGES}}"
-TURN_EMBED_OPEN_TAG: str = "<html"
-TURN_EMBED_DOCTYPE_TAG: str = "<!doctype html"
-TURN_DEFAULT_DURATION_INFINITE: str = "-1"
 TURN_AUTO_READONLY_PREFIXES: tuple[str, ...] = (
     "get_",
     "list_",
@@ -540,7 +534,7 @@ def _decode_data_uri(data_uri: str) -> Optional[tuple[bytes, str, str]]:
         payload = base64.b64decode(raw_b64, validate=False)
     except Exception:
         return None
-    ext = TURN_MIME_TO_EXT.get(mime, TURN_DEFAULT_EXTENSION)
+    ext = TURN_MIME_TO_EXT.get(mime, "bin")
     return payload, mime, ext
 
 
@@ -935,7 +929,7 @@ def parse_duration(duration: Optional[str]) -> Optional[timedelta]:
     if duration is None:
         return None
     raw = str(duration).strip().lower()
-    if not raw or raw == TURN_DEFAULT_DURATION_INFINITE:
+    if not raw or raw == "-1":
         return None
     matches = TURN_DURATION_TOKEN_RE.findall(raw)
     if not matches:
@@ -2435,7 +2429,7 @@ def get_image_url_from_base64(
     raw_bytes, mime, ext = decoded
     if not mime.startswith("image/"):
         return None
-    filename = f"image_{uuid.uuid4().hex[:12]}.{ext or TURN_DEFAULT_IMAGE_EXTENSION}"
+    filename = f"image_{uuid.uuid4().hex[:12]}.{ext or 'png'}"
     if callable(save_callback):
         return str(save_callback(raw_bytes, filename, mime))
     return data_uri.strip()
@@ -2457,7 +2451,7 @@ def get_file_url_from_base64(
     raw_bytes, mime, ext = decoded
     target_name = str(filename or "").strip() or f"file_{uuid.uuid4().hex[:12]}.{ext}"
     if callable(save_callback):
-        return str(save_callback(raw_bytes, target_name, mime or TURN_DEFAULT_CONTENT_TYPE))
+        return str(save_callback(raw_bytes, target_name, mime or "application/octet-stream"))
     return data_uri.strip()
 
 

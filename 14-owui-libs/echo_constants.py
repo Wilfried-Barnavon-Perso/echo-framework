@@ -3,16 +3,16 @@
 """
 title: ECHO Constants
 author: ECHO Framework
-version: 6.69.17.1
+version: 7.0.0.1
 description: Composant système interne : ECHO Constants.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Lot V7-08b — Centralisation SSOT de NS_PER_SECOND (Étage 0, consommé par echo_host_store et echo_scheduler).
 # 6.69.17.1: Suppression des helpers legacy resolve_thinking_level/can_auto_boost_thinking/get_generation_config, de import copy et des clés generationConfig/supported_thinking_levels (hierarchy: None) de ECHO_MODELS_REGISTRY.
 # 6.69.13.2: Ajout de delegate_to_new_chat dans ECHO_SIDE_CHAT_ALLOWED_TOOLS.
 # 6.69.7.1: Purge bloc orphelin API_SERVICE_TIER_* / ECHO_API_PROVIDER_SWITCH_CODES et commentaire EngineResilienceRunner.
 # 6.69.4.1: Relèvement SSOT de ECHO_CANVAS_READY_TIMEOUT_SEC (8.0s -> 15.0s) pour la compilation Go à froid sous gVisor.
-# 6.69.3.1: Enrichissement description et keywords de ECHO_TOOL_PACKS["code_exec"] (runtimes Python/JS/TS/Go/Bash, apps web/GUI onglet Applications, echo_monitor).
 
 import os
 import re
@@ -38,6 +38,7 @@ ECHO_TURN_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_TURN_CO
 # {"is_automation": bool, "automation_id": str | None}
 ECHO_AUTOMATION_CONTEXT: contextvars.ContextVar = contextvars.ContextVar("ECHO_AUTOMATION_CONTEXT", default={})
 
+NS_PER_SECOND: int = 1_000_000_000
 ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC = 10800
 
 # Timeouts SSOT (en secondes) pour les confirmations et saisies interactives utilisateur (Socket.IO)

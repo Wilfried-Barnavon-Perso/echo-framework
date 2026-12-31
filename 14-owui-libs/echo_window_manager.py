@@ -4,16 +4,16 @@
 """
 title: ECHO Window Manager
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Gestionnaire de fenêtres et d'exécutions JS agnostique, multi-chats et multi-navigateurs.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08b — Remplacement des appels privés inter-modules HostUsers/HostChats par leurs façades sync publiques et renommage ECHO_WM_APP_TICKET_TTL_SEC.
 # 7.0.0.1: Lot V7-06 (SD2.3) — Bus WS protocol_version 2, 10 trames streaming V7, 4 RPC chat_*, request:elicitation résumable, clamp 10s..600s, chats temporaires isolés et retrait sqlite3 RO direct.
 # 6.68.27.1: Garde isolation broadcast(), gauge_override, fusion SSOT et max_context_size dans get_chat_snapshot().
 # 6.68.24.1: Préservation de l'état active (HostRuntime.has_active_tasks) lors des notifications echo_chat_pending_approval.
 # 6.68.21.1: Interactions utilisateur souveraines (toast, chat_tasks, pending_approval, interaction_request/response, replay).
-# 6.62.6.1: Suppression du code mort UCTP/JS (register_exec, _broadcast_execute, emit_js, call_js, rpc_result, _pending_calls, _recent_execs).
 
 import asyncio
 import base64
@@ -61,7 +61,7 @@ ECHO_WM_TEMP_CHAT_TTL_SEC = 86400
 ECHO_WM_TEMP_CHAT_MAX_ENTRIES = 1024
 ECHO_WM_TEMP_CHAT_PREFIXES: Tuple[str, ...] = ("temporary:", "local:")
 ECHO_WM_SAVED_CHAT_EXCLUDED_PREFIXES: Tuple[str, ...] = ("temporary:", "local:", "channel:")
-ECHO_WM_APP_TICKET_DEFAULT_TTL_SEC = 14400
+ECHO_WM_APP_TICKET_TTL_SEC = 14400
 ECHO_WM_REVOKED_RUNS_MAX_ENTRIES = 5000
 ECHO_WM_SANDBOX_OWNERS_MAX_ENTRIES = 1000
 ECHO_WM_SANDBOX_OFFSETS_MAX_ENTRIES = 1000
@@ -183,7 +183,7 @@ def _resolve_user_id_by_email(email: str) -> Optional[str]:
     if cached:
         return cached
     try:
-        user_rec = HostUsers._get_user_by_email_sync(clean_email)
+        user_rec = HostUsers.get_user_by_email_sync(clean_email)
         uid_val = getattr(user_rec, "id", None) if user_rec is not None else None
         if uid_val:
             uid = str(uid_val)
@@ -209,7 +209,7 @@ def _find_existing_chat_owner(chat_id: str) -> Optional[str]:
     except Exception:
         pass
     try:
-        chat_rec = HostChats._get_chat_metadata_by_id_sync(chat_id)
+        chat_rec = HostChats.get_chat_metadata_by_id_sync(chat_id)
         owner_val = getattr(chat_rec, "user_id", None) if chat_rec is not None else None
         if owner_val:
             return str(owner_val)
@@ -264,7 +264,7 @@ class EchoWindowManager:
         chat_id: str,
         run_id: str,
         window_id: str = "default",
-        ttl_sec: int = ECHO_WM_APP_TICKET_DEFAULT_TTL_SEC,
+        ttl_sec: int = ECHO_WM_APP_TICKET_TTL_SEC,
     ) -> str:
         """Émet un capability ticket HMAC-SHA256 sans cookie pour /echo/v1/wm/app/{ticket}."""
         owner_uid = self._resolve_owner_uid(user_id, chat_id) if chat_id else (user_id or "system")

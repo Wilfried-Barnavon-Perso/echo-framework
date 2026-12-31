@@ -1,11 +1,16 @@
-# SPDX-License-Identifier: Apache-2.0
+# -*- coding: utf-8 -*-
 # Copyright (c) 2026 ECHO Framework Contributors
+# SPDX-License-Identifier: Apache-2.0
 """
-version: 7.0.0.1
+title: ECHO Scheduler
+author: ECHO Framework Contributors
+version: 7.0.0.2
+description: Scheduler unifié souverain (RRULE/CRON ZoneInfo, FIFO, coalescing, TTL 3h, cibles chat/persistent/existing/channel 1A+2A, _check_calendar_alerts).
+"""
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08b — Sortie historique FIFO hors docstring, imports SSOT NS_PER_SECOND/ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC, purge wrappers/DEFAULT_* à usage unique et remplacement _CHAT_CLONE_LOCKS par echo_paths.is_chat_clone_locked().
 # 7.0.0.1: Lot V7-08 (D2/SD2.4) — Création Clean Room Apache-2.0 du scheduler unifié (RRULE/CRON ZoneInfo, FIFO, coalescing, TTL 3h, cibles chat/persistent/existing/channel 1A+2A, _check_calendar_alerts).
-"""
 
 from __future__ import annotations
 
@@ -34,7 +39,11 @@ from dateutil.rrule import (
 import echo_channels
 import echo_paths
 import echo_turn_engine
-from echo_constants import ECHO_AUTOMATION_CONTEXT, ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC
+from echo_constants import (
+    ECHO_AUTOMATION_CONTEXT,
+    ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC,
+    NS_PER_SECOND,
+)
 from echo_host_store import (
     HostAutomationRuns,
     HostAutomations,
@@ -60,12 +69,8 @@ logger = logging.getLogger(__name__)
 # Constantes nommées du scheduler unifié
 # =============================================================================
 
-NS_PER_SECOND: int = 1_000_000_000
 NS_PER_MINUTE: int = 60 * NS_PER_SECOND
-DEFAULT_SCHEDULER_POLL_INTERVAL_SEC: int = 10
-DEFAULT_TIMER_POLL_INTERVAL_SEC: int = 1
 SCHEDULER_JITTER_MAX_SEC: float = 2.0
-DEFAULT_CALENDAR_ALERT_LOOKAHEAD_MINUTES: int = 10
 CALENDAR_ALERT_GRACE_BUFFER_SEC: int = 5
 SCHEDULER_CLAIM_DUE_LIMIT: int = 10
 SCHEDULER_QUEUED_CHATS_LIMIT: int = 50
@@ -74,30 +79,19 @@ RRULE_SUBDAILY_ALIGN_EPOCH_YEAR: int = 2000
 RRULE_SUBDAILY_EMITTED_THRESHOLD: int = 100_000
 CALENDAR_EXPAND_MAX_INSTANCES: int = 5000
 CALENDAR_EXPAND_SCAN_MARGIN_DAYS: int = 1
-DEFAULT_TIMEZONE_FALLBACK: str = "UTC"
-AUTOMATION_QUEUE_MAX_WAIT_SEC: int = int(
-    os.getenv("AUTOMATION_QUEUE_MAX_WAIT_SEC", str(ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC))
-)
 SCHEDULER_POLL_INTERVAL: int = max(
     1,
     int(
         os.getenv(
             "SCHEDULER_POLL_INTERVAL",
-            os.getenv("AUTOMATION_POLL_INTERVAL", str(DEFAULT_SCHEDULER_POLL_INTERVAL_SEC)),
+            os.getenv("AUTOMATION_POLL_INTERVAL", "10"),
         )
     ),
 )
-TIMER_POLL_INTERVAL: int = max(
-    1, int(os.getenv("TIMER_POLL_INTERVAL", str(DEFAULT_TIMER_POLL_INTERVAL_SEC)))
-)
+TIMER_POLL_INTERVAL: int = max(1, int(os.getenv("TIMER_POLL_INTERVAL", "1")))
 CALENDAR_ALERT_LOOKAHEAD_MINUTES: int = max(
     1,
-    int(
-        os.getenv(
-            "CALENDAR_ALERT_LOOKAHEAD_MINUTES",
-            str(DEFAULT_CALENDAR_ALERT_LOOKAHEAD_MINUTES),
-        )
-    ),
+    int(os.getenv("CALENDAR_ALERT_LOOKAHEAD_MINUTES", "10")),
 )
 
 AUTOMATION_DEFAULT_TOKEN_EXPIRES_IN: str = "1h"
@@ -125,7 +119,6 @@ AUTOMATION_RUN_STATUS_RUNNING: str = "running"
 AUTOMATION_RUN_STATUS_SUCCESS: str = "success"
 AUTOMATION_RUN_STATUS_ERROR: str = "error"
 
-AUTOMATION_ERR_INTERRUPTED: str = "Interrupted by server restart"
 AUTOMATION_ERR_QUEUE_TIMEOUT: str = "Queued automation timed out waiting for active chat task."
 AUTOMATION_ERR_MISSING_CHAT: str = "Target conversation was deleted; automation paused."
 AUTOMATION_ERR_TYPE_MISMATCH: str = "Target conversation type mismatch; automation paused."
@@ -741,7 +734,7 @@ def build_automation_prompt_variables(
         tz_name = str(zi)
     else:
         now = now_dt if now_dt is not None else datetime.datetime.now().astimezone()
-        tz_name = getattr(now.tzinfo, "key", None) or now.tzname() or DEFAULT_TIMEZONE_FALLBACK
+        tz_name = getattr(now.tzinfo, "key", None) or now.tzname() or "UTC"
 
     variables: dict[str, str] = {
         "{{USER_NAME}}": str(getattr(user, "name", None) or ""),
@@ -1016,8 +1009,7 @@ async def _is_chat_busy(app: Any, chat_id: str) -> bool:
     pending = await HostChatMessages.get_chat_ids_with_pending_approval([chat_id])
     if chat_id in pending:
         return True
-    clone_lock = echo_paths._CHAT_CLONE_LOCKS.get(chat_id)
-    if clone_lock is not None and clone_lock.locked():
+    if echo_paths.is_chat_clone_locked(chat_id):
         return True
     return False
 
@@ -1616,7 +1608,7 @@ async def drain_queued_automations_for_chat(chat_id: str, app: Any = None) -> in
     eff_app = app if app is not None else HostRuntime.get_app()
     _draining_chats.add(chat_id)
     processed = 0
-    max_wait_ns = AUTOMATION_QUEUE_MAX_WAIT_SEC * NS_PER_SECOND
+    max_wait_ns = ECHO_AUTOMATION_QUEUE_MAX_WAIT_SEC * NS_PER_SECOND
 
     try:
         while True:

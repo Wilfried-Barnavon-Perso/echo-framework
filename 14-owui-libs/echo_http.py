@@ -4,16 +4,16 @@
 """
 title: ECHO Echo Http
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Client HTTP bas niveau (H2). Utilisation de l'UA furtif global.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-08b — Suppression des 3 alias pass-through IMAGE_FETCH_* (consommation directe de echo_net_safety.SSRF_*) et renommage IMAGE_FETCH_MAX_BYTES.
 # 7.0.0.1: Lot V7-04 — Durcissement anti-SSRF via echo_net_safety (délégation is_safe_public_url, Option A load_image_as_base64 avec get_ssrf_safe_httpx_client follow_redirects=False + boucle manuelle bornée revalidée par saut + assert_identity_encoding + constantes nommées, follow_redirects=False explicite sur get_internal_http_client).
 # 6.62.6.1: Indexation de _get_global_client par event loop (WeakKeyDictionary + RLock) et follow_redirects=False explicite.
 # 6.54.1.1: Propagation automatique de l'en-tête W3C traceparent sur les requêtes HTTP internes.
 # 6.43.14.1: Ajout du pool HTTP/1.1 interne mutualisé par boucle événementielle get_internal_http_client().
-# 6.37.0.1: Paramètre optionnel locale dans get_stealth_headers pour Accept-Language dynamique via echo_i18n.
 import asyncio
 import mimetypes
 import os
@@ -51,11 +51,8 @@ except ImportError:
         return "en-US,en;q=0.9"
 
 
-IMAGE_FETCH_TIMEOUT_SEC: float = SSRF_DEFAULT_TIMEOUT_SEC
 IMAGE_FETCH_CHUNK_BYTES: int = 65536
-IMAGE_FETCH_MAX_BYTES_DEFAULT: int = 30 * 1024 * 1024
-IMAGE_FETCH_MAX_REDIRECTS: int = SSRF_DEFAULT_MAX_REDIRECTS
-IMAGE_FETCH_REDIRECT_STATUS_CODES: frozenset[int] = SSRF_REDIRECT_STATUS_CODES
+IMAGE_FETCH_MAX_BYTES: int = 30 * 1024 * 1024
 IMAGE_FETCH_ACCEPT_ENCODING: str = "identity"
 
 
@@ -264,7 +261,7 @@ async def load_image_as_base64(
     user_id: str,
     chat_id: Optional[str] = None,
     workspace: Optional[str] = None,
-    max_bytes: int = IMAGE_FETCH_MAX_BYTES_DEFAULT,
+    max_bytes: int = IMAGE_FETCH_MAX_BYTES,
     disallow_svg: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -289,7 +286,7 @@ async def load_image_as_base64(
     #     et ne protège en rien le backend contre un SSRF vers le réseau interne ou les métadonnées cloud.
     # (b) follow_redirects=False demeure strictement actif sur get_ssrf_safe_httpx_client afin
     #     d'empêcher le client HTTP de suivre aveuglément une redirection 3xx vers une cible privée.
-    # (c) La boucle ci-dessous borne manuellement les redirections à IMAGE_FETCH_MAX_REDIRECTS sauts
+    # (c) La boucle ci-dessous borne manuellement les redirections à SSRF_DEFAULT_MAX_REDIRECTS sauts
     #     et réapplique la validation SSRF ainsi que le DNS pinning sur chaque URL cible.
     if is_url:
         allowed_filter = _resolve_allowed_domain_filter()
@@ -297,7 +294,7 @@ async def load_image_as_base64(
         content_type = ""
         raw_bytes = b""
         try:
-            for hop in range(IMAGE_FETCH_MAX_REDIRECTS + 1):
+            for hop in range(SSRF_DEFAULT_MAX_REDIRECTS + 1):
                 if not await is_safe_public_url(current_url):
                     return {
                         "ok": False,
@@ -308,14 +305,14 @@ async def load_image_as_base64(
                 headers = get_stealth_headers(current_url)
                 headers["Accept-Encoding"] = IMAGE_FETCH_ACCEPT_ENCODING
                 async with get_ssrf_safe_httpx_client(
-                    timeout_seconds=IMAGE_FETCH_TIMEOUT_SEC,
+                    timeout_seconds=SSRF_DEFAULT_TIMEOUT_SEC,
                     allow_local=False,
                     filter_list=allowed_filter,
                 ) as c:
                     async with c.stream("GET", current_url, headers=headers) as r:
-                        if r.status_code in IMAGE_FETCH_REDIRECT_STATUS_CODES:
+                        if r.status_code in SSRF_REDIRECT_STATUS_CODES:
                             location = (r.headers.get("location") or "").strip()
-                            if not location or hop >= IMAGE_FETCH_MAX_REDIRECTS:
+                            if not location or hop >= SSRF_DEFAULT_MAX_REDIRECTS:
                                 return {
                                     "ok": False,
                                     "is_url": True,

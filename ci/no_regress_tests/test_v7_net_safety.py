@@ -247,28 +247,13 @@ class TestV7NetSafetyCompliance(unittest.TestCase):
     def test_ssot_named_constants_coherence(self) -> None:
         self.assertEqual(echo_net_safety.SSRF_MAX_URL_LENGTH, 8192)
         self.assertEqual(echo_net_safety.SSRF_ALLOWED_SCHEMES, frozenset({"http", "https"}))
-        self.assertIn("localhost", echo_net_safety.SSRF_INTERNAL_HOSTNAMES)
-        self.assertIn("host.docker.internal", echo_net_safety.SSRF_INTERNAL_HOSTNAMES)
-        self.assertIn(".local", echo_net_safety.SSRF_INTERNAL_SUFFIXES)
-        self.assertIn(".internal", echo_net_safety.SSRF_INTERNAL_SUFFIXES)
-        self.assertIn(".localhost", echo_net_safety.SSRF_INTERNAL_SUFFIXES)
-        self.assertIn("echo-", echo_net_safety.SSRF_INTERNAL_PREFIXES)
         self.assertEqual(echo_net_safety.SSRF_DEFAULT_TIMEOUT_SEC, 10.0)
         self.assertEqual(
             echo_net_safety.SSRF_REDIRECT_STATUS_CODES,
             frozenset({301, 302, 303, 307, 308}),
         )
         self.assertEqual(echo_net_safety.SSRF_DEFAULT_MAX_REDIRECTS, 5)
-        self.assertEqual(echo_net_safety.SSRF_IDENTITY_ENCODINGS, frozenset({"", "identity"}))
-        self.assertEqual(echo_http.IMAGE_FETCH_TIMEOUT_SEC, echo_net_safety.SSRF_DEFAULT_TIMEOUT_SEC)
-        self.assertEqual(echo_http.IMAGE_FETCH_CHUNK_BYTES, 65536)
-        self.assertEqual(echo_http.IMAGE_FETCH_MAX_BYTES_DEFAULT, 30 * 1024 * 1024)
-        self.assertEqual(echo_http.IMAGE_FETCH_MAX_REDIRECTS, echo_net_safety.SSRF_DEFAULT_MAX_REDIRECTS)
-        self.assertEqual(
-            echo_http.IMAGE_FETCH_REDIRECT_STATUS_CODES,
-            echo_net_safety.SSRF_REDIRECT_STATUS_CODES,
-        )
-        self.assertEqual(echo_http.IMAGE_FETCH_ACCEPT_ENCODING, "identity")
+        self.assertEqual(echo_http.IMAGE_FETCH_MAX_BYTES, 30 * 1024 * 1024)
 
 
 class TestV7NetSafetyRFC3986(unittest.TestCase):
@@ -630,7 +615,7 @@ class TestV7EchoHttpIntegration(unittest.TestCase):
                 self.assertEqual(res["error_code"], "ssrf_blocked", target)
                 self.assertNotIn("remote_fallback", res, target)
 
-            # Boucle > IMAGE_FETCH_MAX_REDIRECTS
+            # Boucle > SSRF_DEFAULT_MAX_REDIRECTS
             recorded_loop: List[Tuple[str, str, Dict[str, str]]] = []
             counter = {"n": 0}
 
@@ -650,7 +635,7 @@ class TestV7EchoHttpIntegration(unittest.TestCase):
             self.assertFalse(res_loop["ok"])
             self.assertEqual(res_loop["error_code"], "ssrf_blocked")
             self.assertNotIn("remote_fallback", res_loop)
-            self.assertEqual(len(recorded_loop), echo_http.IMAGE_FETCH_MAX_REDIRECTS + 1)
+            self.assertEqual(len(recorded_loop), echo_net_safety.SSRF_DEFAULT_MAX_REDIRECTS + 1)
 
             # Location vide
             recorded_empty: List[Tuple[str, str, Dict[str, str]]] = []

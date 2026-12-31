@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 7.0.0.4
+version: 7.0.0.5
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.5: Lot V7-08b — Import SSOT NS_PER_SECOND depuis echo_constants, alignement HostRuntime.link_existing_file_to_chat sur EchoStorageProvider (orig_name, mime, message_id) et façades sync publiques get_user_by_email_sync / get_chat_metadata_by_id_sync.
 # 7.0.0.4: Lot V7-03 — Compléments Clean Room HostCalendars/HostCalendarEvents/HostCalendarEventAttendees, HostAutomations (+5 méthodes scheduler)/HostAutomationRuns, HostFolders (13 méthodes), HostChatMessages (CRUD), HostChats (restore_lazy_message_fields, EBKP1, insert_chat_files, search_workspace), HostModels/HostFunctions/HostTools (Fernet valves, user_valves, history) et HostRuntime.link_existing_file_to_chat.
 # 7.0.0.3: Lot V7-02 — Nouveaux DAOs Clean Room (HostApiKeys, HostAuthSessions, HostOAuthSessions Fernet, HostFiles 20 méthodes, HostChatViews + élagage legacy, HostSharedChats, HostPrompts + prompt_history, HostNotifications curseur ns/channel.*) et compléments HostConfig/HostUsers (cascade défensive multi-schémas)/HostAuths (Argon2+bcrypt, CWE-208, MFA CAS)/HostAccessGrants.
 # 7.0.0.1: Lot V7-01 — DDL souverain webui.db (ensure_webui_db_schema 29 tables, PRAGMAs WAL harmonisés + UDF like Unicode, migrations ALTER TABLE + backfill timer_at, 4 index ix_file_*, sans destruction des tables V6 héritées).
 # 6.68.28.1: Durcissement _row_to_user (cas limites Pydantic v2) et support des expressions exactes entre guillemets "..." dans HostChats (search + snippets).
-# 6.68.21.2: Tolérance aux valeurs vides/nulles/non-positives de automations.max_count et automations.min_interval dans create_automation/update_automation (_parse_positive_int).
 
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ _CHAT_SEARCH_FILTER_PREFIXES = ("tag:", "folder:", "pinned:", "archived:", "shar
 _PENDING_APPROVAL_STATUSES = frozenset(
     {"pending", "queued", "requires_approval", "requires_action", "awaiting_approval"}
 )
-_NS_PER_SECOND = 1_000_000_000
+from echo_constants import NS_PER_SECOND as _NS_PER_SECOND
 _SECOND_MS_CUTOFF = 10_000_000_000
 _SECOND_NS_CUTOFF = 10_000_000_000_000_000
 
@@ -722,9 +722,10 @@ class HostRuntime:
         user_id: str,
         chat_id: str,
         file_id: str,
-        file_path: str,
-        filename: str = "",
-        meta: Optional[dict[str, Any]] = None,
+        file_path: str = "",
+        orig_name: str = "",
+        mime: str = "",
+        message_id: Optional[str] = None,
     ) -> Optional[str]:
         cb = cls._callbacks.get("link_existing_file_to_chat")
         if cb is None:
@@ -734,8 +735,9 @@ class HostRuntime:
             chat_id=chat_id,
             file_id=file_id,
             file_path=file_path,
-            filename=filename,
-            meta=meta,
+            orig_name=orig_name,
+            mime=mime,
+            message_id=message_id,
         )
         if inspect.isawaitable(res):
             res = await res
@@ -1362,6 +1364,11 @@ class HostUsers:
                 return _row_to_user(row) if row is not None else None
         except FileNotFoundError:
             return None
+
+    @classmethod
+    def get_user_by_email_sync(cls, email: str) -> Optional[HostRecord]:
+        """Façade synchrone publique exposée aux modules Étage 2 (sans accès privé inter-module)."""
+        return cls._get_user_by_email_sync(email)
 
     @classmethod
     async def get_user_by_email(cls, email: str) -> Optional[HostRecord]:
@@ -6498,6 +6505,11 @@ class HostChats:
             return None
 
     @classmethod
+    def get_chat_metadata_by_id_sync(cls, chat_id: str) -> Optional[HostRecord]:
+        """Façade synchrone publique exposée aux modules Étage 2 (sans accès privé inter-module)."""
+        return cls._get_chat_metadata_by_id_sync(chat_id)
+
+    @classmethod
     async def get_chat_metadata_by_id(cls, chat_id: str) -> Optional[HostRecord]:
         return await asyncio.to_thread(cls._get_chat_metadata_by_id_sync, chat_id)
 
@@ -8011,13 +8023,16 @@ class HostChats:
         records = await asyncio.to_thread(cls._insert_chat_files_sync, chat_id, message_id, valid_ids, user_id)
         for fid in valid_ids:
             info = infos[fid]
+            info_meta = info.meta if isinstance(info.meta, dict) else {}
+            mime_val = str(info_meta.get("content_type") or info_meta.get("mime") or "")
             await HostRuntime.link_existing_file_to_chat(
                 user_id=user_id,
                 chat_id=chat_id,
                 file_id=info.id,
                 file_path=info.path,
-                filename=info.filename,
-                meta=info.meta,
+                orig_name=info.filename,
+                mime=mime_val,
+                message_id=message_id,
             )
         return records
 
