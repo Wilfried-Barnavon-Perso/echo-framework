@@ -3,8 +3,8 @@
 # ==============================================================================
 # SCRIPT DE DÉPLOIEMENT : ARCHITECTURE "ECHO V6 INFRASTRUCTURE"
 # ==============================================================================
-# VERSION : 6.69.13.1
-# DATE    : 2026-12-07
+# VERSION : 7.0.0.1
+# DATE    : 2027-01-01
 # AUTHOR         : Wilfried BARNAVON
 # ==============================================================================
 #
@@ -31,11 +31,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Used git archive (with recursive .NET ZipFile fallback excluding node_modules/build/.svelte-kit/.tmp_audit) so source.zip builds in seconds and stays under the 256MB CIDATA seed limit.
 # 6.69.13.1: Switched default branch to dev_v7 and static VM IP to 192.168.118.101/24 for parallel V7 worktree testing.
 # 6.59.3.1: Removed duplicated cloud-init runsc install (centralized fail-closed in install-stack.sh) and enforced pipefail around install-stack.sh | tee.
 # 6.55.10.1: Added gVisor official APT repository and non-blocking runsc installation in cloud-init.
 # 6.37.0.1: Added configurable $KeyboardLayout/$VmLocale/$VmTimezone cloud-init variables and switched CLI prompts/logs to English.
-# 6.18.12.1: Bascule de l'IP statique VM ($STATIC_IP_CIDR) de 192.168.118.101/24 vers 192.168.118.100/24.
 
 # --- CONFIGURATION RESEAU INTERNE & DNAT (HYPER-V) ---
 $SwitchName = "ECHO-Internal"
@@ -290,7 +290,7 @@ function Show-EchoAccessSummary {
 }
 
 # --- 1. INITIALISATION & VERSIONING ---
-$SCRIPT_VERSION = "6.69.13.1"
+$SCRIPT_VERSION = "7.0.0.1"
 $ScriptDir = $PSScriptRoot
 Set-Location -Path $ScriptDir
 $VersionFile = "$ScriptDir\VERSION"
@@ -370,26 +370,71 @@ Write-Host "📦 Creating source archive..." -ForegroundColor Cyan
 
 $TempZipPath = "$env:TEMP\echo-framework-source-$([Guid]::NewGuid()).zip"
 
-# Exclusion dynamique : aspiration automatique de toutes les regles du fichier .gitignore
-$GitIgnorePath = Join-Path $ScriptDir ".gitignore"
-$GitExclusions = @()
-if (Test-Path $GitIgnorePath) {
-  $GitExclusions = Get-Content $GitIgnorePath | 
-  ForEach-Object { $_.Trim() } | 
-  Where-Object { $_ -and -not $_.StartsWith("#") } | 
-  ForEach-Object { $_.TrimEnd("/").TrimStart("/") }
-}
-$Exclusions = (@(".git", "tmp", "*.zip", "deploy-*.ps1", ".idea") + $GitExclusions) | Select-Object -Unique
-
 try {
-  # Compression intelligente (exclut les dossiers lourds ou ignores par Git)
-  # Get-ChildItem est utilise pour filtrer avant de passer a Compress-Archive qui gere mal les exclusions recursives complexes par defaut
-  Get-ChildItem -Path $ScriptDir -Exclude $Exclusions | Compress-Archive -DestinationPath $TempZipPath -CompressionLevel Optimal -Force
+  # Fast path: git archive on a clean repo/worktree (respects .gitignore recursively, POSIX '/' paths, ~2s)
+  $UsedGitArchive = $false
+  if (Get-Command git -ErrorAction SilentlyContinue) {
+    $IsGitRepo = (& git -C $ScriptDir rev-parse --is-inside-work-tree 2>$null)
+    if ($LASTEXITCODE -eq 0 -and "$IsGitRepo".Trim() -eq "true") {
+      $DirtyFiles = (& git -C $ScriptDir status --porcelain 2>$null)
+      if ($LASTEXITCODE -eq 0 -and -not $DirtyFiles) {
+        & git -C $ScriptDir archive --format=zip --output="$TempZipPath" HEAD
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $TempZipPath)) {
+          $UsedGitArchive = $true
+        }
+      }
+    }
+  }
+
+  if (-not $UsedGitArchive) {
+    # Fallback (dirty working tree or non-git source): recursive .NET ZipFile excluding heavy/ignored folders
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $ExcludedDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in @(".git", ".tmp_audit", ".idea", ".venv", ".venv_functional", ".svelte-kit", "node_modules", "build", "dist", "__pycache__", "tmp")) {
+      [void]$ExcludedDirs.Add($d)
+    }
+    $ExcludedFilePatterns = @("*.zip", "*.pyc", "deploy-*.ps1")
+    $RootResolved = (Resolve-Path $ScriptDir).Path.TrimEnd('\', '/')
+    $ZipArchive = [System.IO.Compression.ZipFile]::Open($TempZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+      $Stack = [System.Collections.Generic.Stack[string]]::new()
+      $Stack.Push($RootResolved)
+      while ($Stack.Count -gt 0) {
+        $CurrentDir = $Stack.Pop()
+        foreach ($SubDir in [System.IO.Directory]::GetDirectories($CurrentDir)) {
+          $DirName = [System.IO.Path]::GetFileName($SubDir)
+          if (-not $ExcludedDirs.Contains($DirName)) {
+            $Stack.Push($SubDir)
+          }
+        }
+        foreach ($FilePath in [System.IO.Directory]::GetFiles($CurrentDir)) {
+          $FileName = [System.IO.Path]::GetFileName($FilePath)
+          $Skip = $false
+          foreach ($Pat in $ExcludedFilePatterns) {
+            if ($FileName -like $Pat) { $Skip = $true; break }
+          }
+          if ($Skip) { continue }
+          $RelPath = $FilePath.Substring($RootResolved.Length + 1).Replace('\', '/')
+          [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $ZipArchive, $FilePath, $RelPath, [System.IO.Compression.CompressionLevel]::Optimal
+          )
+        }
+      }
+    }
+    finally {
+      $ZipArchive.Dispose()
+    }
+  }
 
   if (-not (Test-Path $TempZipPath)) { throw "ZIP file was not created." }
 
   $ZipSize = (Get-Item $TempZipPath).Length / 1MB
-  Write-Host "   ✅ Archive created: $([Math]::Round($ZipSize, 2)) MB"
+  $ZipMode = if ($UsedGitArchive) { "git archive" } else { "recursive filter" }
+  Write-Host "   ✅ Archive created ($ZipMode): $([Math]::Round($ZipSize, 2)) MB"
+  if ($ZipSize -ge 245) {
+    throw "Archive size ($([Math]::Round($ZipSize, 2)) MB) exceeds the 256 MB CIDATA seed disk capacity."
+  }
 
   # On ne fait plus d'encodage Base64 ici car le YAML rejette les lignes trop longues.
   # Le ZIP sera copié directement sur le disque Seed (CIDATA).
