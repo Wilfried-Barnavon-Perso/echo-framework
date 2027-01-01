@@ -1,29 +1,27 @@
-export const disableSingleTilde = {
-	tokenizer: {
-		del(src) {
-			// 1. First check for the REAL strikethrough: ~~text~~
-			const doubleMatch = /^~~(?=\S)([\s\S]*?\S)~~/.exec(src);
-			if (doubleMatch) {
-				return {
-					type: 'del',
-					raw: doubleMatch[0],
-					text: doubleMatch[1],
-					tokens: this.lexer.inlineTokens(doubleMatch[1])
-				};
-			}
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-			// 2. Check for single-tilde: ~text~
-			const singleMatch = /^~(?=\S)([\s\S]*?\S)~/.exec(src);
-			if (singleMatch) {
-				// return a plain-text token, NOT del
-				return {
-					type: 'text',
-					raw: singleMatch[0],
-					text: singleMatch[0] // include both tildes as literal text
-				};
-			}
+import type { MarkedExtension, TokenizerThis, Tokens } from 'marked';
 
-			return false;
+const DOUBLE_TILDE_RE = /^~~(?=\S)([\s\S]*?\S)~~/;
+
+// Autorise uniquement ~~texte~~ et laisse les tildes simples (~100) en texte littéral.
+export function disableSingleTilde(this: TokenizerThis, src: string): Tokens.Del | undefined {
+	const match = DOUBLE_TILDE_RE.exec(src);
+	if (!match) return undefined;
+	return {
+		type: 'del',
+		raw: match[0],
+		text: match[1],
+		tokens: this.lexer.inlineTokens(match[1])
+	};
+}
+
+export function createStrikethroughExtension(): MarkedExtension {
+	return {
+		tokenizer: {
+			del: disableSingleTilde
 		}
-	}
-};
+	};
+}

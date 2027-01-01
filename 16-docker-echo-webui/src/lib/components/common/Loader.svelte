@@ -1,53 +1,23 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { createEventDispatcher, onDestroy, onMount } from 'svelte';
-	const dispatch = createEventDispatcher();
+	let {
+		label = '',
+		size = 'md'
+	}: {
+		label?: string;
+		size?: 'sm' | 'md' | 'lg';
+	} = $props();
 
-	export let pollIntervalMs: number | null = 100;
-
-	let loaderElement: HTMLElement;
-
-	let observer;
-	let intervalId;
-
-	onMount(() => {
-		observer = new IntersectionObserver(
-			(entries, observer) => {
-				entries.forEach((entry) => {
-					if (entry.isIntersecting) {
-						dispatch('visible');
-						if (pollIntervalMs !== null && pollIntervalMs > 0) {
-							clearInterval(intervalId);
-							intervalId = setInterval(() => {
-								dispatch('visible');
-							}, pollIntervalMs);
-						}
-						// observer.unobserve(loaderElement); // Stop observing until content is loaded
-					} else {
-						clearInterval(intervalId);
-					}
-				});
-			},
-			{
-				root: null, // viewport
-				rootMargin: '0px',
-				threshold: 0.1 // When 10% of the loader is visible
-			}
-		);
-
-		observer.observe(loaderElement);
-	});
-
-	onDestroy(() => {
-		if (observer) {
-			observer.disconnect();
-		}
-
-		if (intervalId) {
-			clearInterval(intervalId);
-		}
-	});
+	const SIZE_CLASSES = {
+		sm: 'size-4 border-2',
+		md: 'size-5 border-2',
+		lg: 'size-7 border-[3px]'
+	} as const;
 </script>
 
-<div bind:this={loaderElement}>
-	<slot />
+<div class="inline-flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400" role="status">
+	<span
+		class="animate-spin rounded-full border-gray-300 border-t-gray-800 dark:border-gray-700 dark:border-t-gray-200 {SIZE_CLASSES[size]}"
+	></span>
+	{#if label}<span>{label}</span>{/if}
 </div>

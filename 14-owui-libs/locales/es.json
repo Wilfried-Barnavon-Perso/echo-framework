@@ -3625,5 +3625,8 @@
   "echo.workspace.prompts": "Prompts",
   "echo.workspace.skills": "Habilidades",
   "echo.workspace.title": "Espacio",
-  "echo.workspace.vault": "Bóveda e Identidad"
+  "echo.workspace.vault": "Bóveda e Identidad",
+  "echo.composer.tool_permission_full": "Acceso completo",
+  "echo.composer.tool_permission_ask": "Pedir confirmación",
+  "echo.composer.tool_permission_auto": "Automático"
 }

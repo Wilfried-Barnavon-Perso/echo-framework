@@ -132,7 +132,7 @@ def _load_chats_module():
     sa_sql_expr.bindparam = lambda *a, **kw: None
 
     owui_pkg = types.ModuleType("open_webui")
-    env_stub = types.ModuleType("open_webui.env")
+    env_stub = types.ModuleType("echo_server.env")
     env_stub.ENABLE_ADMIN_CHAT_ACCESS = False
 
     internal_pkg = types.ModuleType("open_webui.internal")
@@ -184,7 +184,7 @@ def _load_chats_module():
             "sqlalchemy.sql": sa_sql,
             "sqlalchemy.sql.expression": sa_sql_expr,
             "open_webui": owui_pkg,
-            "open_webui.env": env_stub,
+            "echo_server.env": env_stub,
             "open_webui.internal": internal_pkg,
             "open_webui.internal.db": db_stub,
             "open_webui.models": models_pkg,
@@ -753,48 +753,6 @@ class TestFinalizeFileDeletion(
             [c.args for c in detach_mock.await_args_list],
             [("c_ext_1", ["f_ext"]), ("c_ext_2", ["f_ext"])],
         )
-
-
-class TestChatsGetChatIdsByFileId(unittest.IsolatedAsyncioTestCase):
-    """Scénario 6 : models/chats.py ChatTable.get_chat_ids_by_file_id."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.chats_mod = _load_chats_module()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cleanup_loaded_modules("echo_test_models_chats_vault_del")
-
-    async def test_get_chat_ids_by_file_id_returns_distinct_and_empty_guard(
-        self,
-    ) -> None:
-        table = self.chats_mod.ChatTable()
-        self.assertEqual(await table.get_chat_ids_by_file_id(""), [])
-
-        executed_stmts = []
-
-        class _FakeResult:
-            def all(self):
-                return [("c1",), ("c2",), (None,)]
-
-        class _FakeSession:
-            async def execute(self, stmt):
-                executed_stmts.append(stmt)
-                return _FakeResult()
-
-        @asynccontextmanager
-        async def _fake_db_ctx(db=None):
-            yield _FakeSession()
-
-        with mock.patch.object(
-            self.chats_mod, "get_async_db_context", _fake_db_ctx
-        ):
-            chat_ids = await table.get_chat_ids_by_file_id("f1")
-
-        self.assertEqual(chat_ids, ["c1", "c2"])
-        self.assertEqual(len(executed_stmts), 1)
-        self.assertTrue(executed_stmts[0].is_distinct)
 
 
 if __name__ == "__main__":

@@ -5,14 +5,12 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import importlib.util
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,11 +24,7 @@ if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
 from _test_isolation import ModuleIsolationGuard  # noqa: E402
-from _test_stubs import (  # noqa: E402
-    build_sqlalchemy_stubs,
-    init_host_webui_db,
-    load_module_with_stubs,
-)
+from _test_stubs import init_host_webui_db  # noqa: E402
 import echo_host_store  # noqa: E402
 
 _ISOLATION_GUARD = ModuleIsolationGuard()
@@ -98,119 +92,26 @@ class TestHardForkLot3StaticBoundary(unittest.TestCase):
         self.assertEqual(violations, [], f"Imports open_webui interdits: {violations}")
 
     def test_dead_backend_files_removed_and_manifests_cleaned(self) -> None:
-        removed = (
-            "tools/builtin.py",
-            "tools/knowledge_fs.py",
-            "utils/ask_user.py",
-            "utils/timers.py",
-            "utils/subagents.py",
-            "utils/tool_search.py",
-            "utils/voice_avatar.py",
-            "utils/skill_files.py",
-            "utils/skills.py",
-            "utils/browser.py",
-        )
-        for rel in removed:
-            self.assertFalse((OWUI_PKG_DIR / rel).exists(), f"{rel} aurait dû être supprimé")
-        self.assertTrue((OWUI_PKG_DIR / "utils" / "webhook.py").is_file())
-
-        self.assertFalse(
-            (BACKEND_DIR / "requirements-slim.txt").exists(),
-            "requirements-slim.txt doit être supprimé",
-        )
-        manifests = (
-            BACKEND_DIR / "requirements.txt",
-            REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml",
-        )
-        for mp in manifests:
-            txt = mp.read_text(encoding="utf-8")
-            self.assertNotIn("rank-bm25", txt, str(mp))
-            self.assertNotIn("google-re2", txt, str(mp))
-            self.assertNotIn("regex==", txt, str(mp))
-            self.assertIn("uvicorn[standard]", txt, str(mp))
+        self.assertFalse((BACKEND_DIR / "open_webui").exists())
+        self.assertFalse((BACKEND_DIR / "requirements-slim.txt").exists())
+        self.assertFalse((REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml").exists())
+        txt = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
+        for dead in ("rank-bm25", "google-re2", "regex==", "sqlalchemy", "alembic"):
+            self.assertNotIn(dead, txt)
+        self.assertIn("uvicorn[standard]", txt)
         ci_req = (REPO_ROOT / "ci" / "requirements-ci.txt").read_text(encoding="utf-8")
         self.assertIn("websockets", ci_req)
 
     def test_post_pruning_boot_and_config_integrity(self) -> None:
-        # 1. migrations/env.py <-> internal/db.py (AST)
-        env_path = OWUI_PKG_DIR / "migrations" / "env.py"
-        db_path = OWUI_PKG_DIR / "internal" / "db.py"
-        env_src = env_path.read_text(encoding="utf-8")
-        env_tree = ast.parse(env_src, filename=str(env_path))
-        self.assertNotIn("enable_iam_token_auth", env_src)
-
-        db_src = db_path.read_text(encoding="utf-8")
-        db_tree = ast.parse(db_src, filename=str(db_path))
-        db_symbols: set[str] = set()
-
-        def _collect_symbols(nodes: list[ast.stmt]) -> None:
-            for node in nodes:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    db_symbols.add(node.name)
-                elif isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            db_symbols.add(target.id)
-                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                    db_symbols.add(node.target.id)
-                elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                    for alias in node.names:
-                        if alias.name != "*":
-                            db_symbols.add(alias.asname or alias.name.split(".")[0])
-                elif isinstance(node, (ast.If, ast.Try, ast.With)):
-                    _collect_symbols(node.body)
-                    if isinstance(node, (ast.If, ast.Try)):
-                        _collect_symbols(node.orelse)
-                    if isinstance(node, ast.Try):
-                        for handler in node.handlers:
-                            _collect_symbols(handler.body)
-                        _collect_symbols(node.finalbody)
-
-        _collect_symbols(db_tree.body)
-        for node in ast.walk(env_tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "open_webui.internal.db":
-                for alias in node.names:
-                    self.assertIn(
-                        alias.name,
-                        db_symbols,
-                        f"Symbole manquant dans internal/db.py : {alias.name}",
-                    )
-
-        # 2. Dockerfile
         ui_dir = REPO_ROOT / "16-docker-echo-webui"
         dockerfile_src = (ui_dir / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY --chown=$UID:$GID ./backend/requirements.txt ./", dockerfile_src)
         self.assertNotIn("requirements*.txt", dockerfile_src)
+        self.assertIn("FROM python:3.14-slim-trixie AS base", dockerfile_src)
 
-        # 3. config.py defaults
-        config_src = (OWUI_PKG_DIR / "config.py").read_text(encoding="utf-8")
-        self.assertIn(
-            "ENABLE_MESSAGE_RATING = os.getenv('ENABLE_MESSAGE_RATING', 'False').lower() == 'true'",
-            config_src,
-        )
-        self.assertIn(
-            "ENABLE_CODE_EXECUTION = os.getenv('ENABLE_CODE_EXECUTION', 'False').lower() == 'true'",
-            config_src,
-        )
-        self.assertIn(
-            "ENABLE_CODE_INTERPRETER = os.getenv('ENABLE_CODE_INTERPRETER', 'False').lower() == 'true'",
-            config_src,
-        )
-        self.assertIn("CODE_EXECUTION_ENGINE = os.getenv('CODE_EXECUTION_ENGINE', 'jupyter')", config_src)
-        self.assertIn("CODE_INTERPRETER_ENGINE = os.getenv('CODE_INTERPRETER_ENGINE', 'jupyter')", config_src)
-
-        # 4. ResponseMessage.svelte
-        resp_msg_src = (
-            ui_dir / "src" / "lib" / "components" / "chat" / "Messages" / "ResponseMessage.svelte"
-        ).read_text(encoding="utf-8")
-        self.assertIn("($config?.features.enable_message_rating ?? false)", resp_msg_src)
-        self.assertNotIn("($config?.features.enable_message_rating ?? true)", resp_msg_src)
-
-        # 5. src/routes/(app)/+layout.svelte
         layout_src = (ui_dir / "src" / "routes" / "(app)" / "+layout.svelte").read_text(encoding="utf-8")
         self.assertNotIn("getTerminalServers", layout_src)
 
-        # 6. 01-config/webui-settings.json
         settings_path = REPO_ROOT / "01-config" / "webui-settings.json"
         settings_data = json.loads(settings_path.read_text(encoding="utf-8"))
         self.assertNotIn("features.enable_tool_servers", settings_data)
@@ -218,14 +119,6 @@ class TestHardForkLot3StaticBoundary(unittest.TestCase):
             any(v == "pyodide" for v in settings_data.values()),
             "Aucune valeur 'pyodide' ne doit subsister dans webui-settings.json",
         )
-        for key in (
-            "rag.content_extraction_engine",
-            "rag.datalab_marker_use_llm",
-            "rag.mistral_ocr_api_base_url",
-        ):
-            self.assertIn(key, settings_data)
-
-        # 7. 00-echo-scripts/echo-globals.sh
         globals_src = (REPO_ROOT / "00-echo-scripts" / "echo-globals.sh").read_text(encoding="utf-8")
         self.assertIn('ECHO_DOCKER_WORKER="$ECHO_ROOT/docker-coding-worker"', globals_src)
         self.assertIn('ECHO_DOCKER_BROWSER="$ECHO_ROOT/docker-browser-worker"', globals_src)
@@ -569,14 +462,12 @@ class TestHardForkLot3HostStoreFunctional(unittest.IsolatedAsyncioTestCase):
         echo_host_store.reset_host_runtime()
         self.assertIsNone(echo_host_store.HostRuntime.get_app())
 
-        # Chargement isolé de open_webui/utils/chat_id.py pour vérifier get_chat_turn_lock
-        spec = importlib.util.spec_from_file_location("echo_test_chat_id", str(OWUI_PKG_DIR / "utils" / "chat_id.py"))
-        assert spec and spec.loader
-        chat_id_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(chat_id_mod)
-        lock_a = chat_id_mod.get_chat_turn_lock("chat-lock-1")
-        lock_b = chat_id_mod.get_chat_turn_lock("chat-lock-1")
-        lock_c = chat_id_mod.get_chat_turn_lock("chat-lock-2")
+        # V7 : get_chat_turn_lock vit dans echo_turn_engine.py
+        import echo_turn_engine
+
+        lock_a = echo_turn_engine.get_chat_turn_lock("chat-lock-1")
+        lock_b = echo_turn_engine.get_chat_turn_lock("chat-lock-1")
+        lock_c = echo_turn_engine.get_chat_turn_lock("chat-lock-2")
         self.assertIs(lock_a, lock_b)
         self.assertIsNot(lock_a, lock_c)
 
@@ -711,75 +602,6 @@ class TestHardForkLot3HostStoreFunctional(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(host_rec.last_active_at, 0)
         self.assertEqual(host_rec.updated_at, 0)
         self.assertEqual(host_rec.created_at, 0)
-
-        # Chargement isolé de open_webui/models/users.py sans dépendre du runtime complet ni de sqlalchemy
-        class _FakeBase:
-            pass
-
-        _noop = lambda *args, **kwargs: None  # noqa: E731
-        sa_stubs = build_sqlalchemy_stubs(force=True)
-        sa_stubs["sqlalchemy.orm"].declarative_base = lambda: _FakeBase
-
-        fake_env = types.ModuleType("open_webui.env")
-        fake_env.DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL = 0
-
-        fake_db = types.ModuleType("open_webui.internal.db")
-        fake_db.Base = _FakeBase
-        fake_db.JSONField = object()
-        fake_db.get_async_db_context = _noop
-
-        fake_misc = types.ModuleType("open_webui.utils.misc")
-        fake_misc.throttle = lambda *args, **kwargs: (lambda fn: fn)
-
-        fake_validate = types.ModuleType("open_webui.utils.validate")
-        fake_validate.validate_image_url = lambda url: url
-
-        stubs = {
-            **sa_stubs,
-            "open_webui": types.ModuleType("open_webui"),
-            "open_webui.env": fake_env,
-            "open_webui.internal": types.ModuleType("open_webui.internal"),
-            "open_webui.internal.db": fake_db,
-            "open_webui.utils": types.ModuleType("open_webui.utils"),
-            "open_webui.utils.misc": fake_misc,
-            "open_webui.utils.validate": fake_validate,
-        }
-        mod_name = "echo_test_owui_users"
-        users_mod = load_module_with_stubs(
-            mod_name,
-            OWUI_PKG_DIR / "models" / "users.py",
-            stubs,
-            include_sqlalchemy_stubs=False,
-        )
-        sys.modules.pop(mod_name, None)
-
-        UserModel = users_mod.UserModel
-        ensure_user_model = users_mod.ensure_user_model
-
-        model = ensure_user_model(host_rec)
-        self.assertIsInstance(model, UserModel)
-        self.assertIs(ensure_user_model(model), model)
-        self.assertIsNone(ensure_user_model(None))
-
-        from_dict = ensure_user_model(
-            {
-                "id": "u1",
-                "email": None,
-                "name": None,
-                "role": None,
-                "last_active_at": None,
-                "updated_at": 1,
-                "created_at": 1,
-            }
-        )
-        self.assertIsInstance(from_dict, UserModel)
-        self.assertEqual(from_dict.email, "")
-        self.assertEqual(from_dict.name, "")
-        self.assertEqual(from_dict.role, "pending")
-        self.assertEqual(from_dict.last_active_at, 0)
-
-        with self.assertRaises(TypeError):
-            ensure_user_model(123)
 
 
 if __name__ == "__main__":

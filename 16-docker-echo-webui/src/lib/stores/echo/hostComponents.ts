@@ -1,9 +1,13 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 6.69.11.2
+// version: 7.0.0.1
 
-import type { ComponentType, SvelteComponent } from 'svelte';
+import type { Component, ComponentType, SvelteComponent } from 'svelte';
 import { get, writable } from 'svelte/store';
+
+export type EchoHostComponent<P extends Record<string, any> = Record<string, any>> =
+	| Component<P, any, any>
+	| ComponentType<SvelteComponent<P>>;
 
 export interface EchoHostDesktopHandle {
 	supportsH264(): boolean;
@@ -19,14 +23,14 @@ export interface EchoHostRichTextInputHandle {
 }
 
 export interface EchoHostComponentsRegistry {
-	Markdown: ComponentType<SvelteComponent<any>> | null;
-	Messages: ComponentType<SvelteComponent<any>> | null;
-	NativeDesktop: ComponentType<SvelteComponent<any> & EchoHostDesktopHandle> | null;
-	AutomationModal: ComponentType<SvelteComponent<any>> | null;
-	RichTextInput: ComponentType<SvelteComponent<any> & EchoHostRichTextInputHandle> | null;
+	Markdown: EchoHostComponent | null;
+	Messages: EchoHostComponent | null;
+	NativeDesktop: EchoHostComponent | null;
+	AutomationModal: EchoHostComponent | null;
+	RichTextInput: EchoHostComponent | null;
 }
 
-// Sovereign DIP registry decoupling ECHO modules from host UI components.
+// Sovereign DIP registry decoupling Zone A ECHO modules from Svelte 5 Runes host components.
 export const echoHostComponents = writable<EchoHostComponentsRegistry>({
 	Markdown: null,
 	Messages: null,

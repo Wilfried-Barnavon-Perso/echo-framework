@@ -1,120 +1,51 @@
-<script lang="ts" context="module">
-	import { marked, type Token } from 'marked';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
 
-	type AlertType = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
+	export type AlertType = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
 
-	interface AlertTheme {
-		border: string;
-		text: string;
-		icon: ComponentType;
-	}
-
-	export interface AlertData {
-		type: AlertType;
-		text: string;
-		tokens: Token[];
-	}
-
-	const alertStyles: Record<AlertType, AlertTheme> = {
+	const ALERT_STYLES: Record<AlertType, { label: string; box: string; title: string }> = {
 		NOTE: {
-			border: 'border-sky-500',
-			text: 'text-sky-500',
-			icon: Info
+			label: 'Note',
+			box: 'border-sky-400 bg-sky-50/70 dark:border-sky-600 dark:bg-sky-950/30',
+			title: 'text-sky-700 dark:text-sky-300'
 		},
 		TIP: {
-			border: 'border-emerald-500',
-			text: 'text-emerald-500',
-			icon: LightBulb
+			label: 'Tip',
+			box: 'border-emerald-400 bg-emerald-50/70 dark:border-emerald-600 dark:bg-emerald-950/30',
+			title: 'text-emerald-700 dark:text-emerald-300'
 		},
 		IMPORTANT: {
-			border: 'border-purple-500',
-			text: 'text-purple-500',
-			icon: Star
+			label: 'Important',
+			box: 'border-indigo-400 bg-indigo-50/70 dark:border-indigo-600 dark:bg-indigo-950/30',
+			title: 'text-indigo-700 dark:text-indigo-300'
 		},
 		WARNING: {
-			border: 'border-yellow-500',
-			text: 'text-yellow-500',
-			icon: ArrowRightCircle
+			label: 'Warning',
+			box: 'border-amber-400 bg-amber-50/70 dark:border-amber-600 dark:bg-amber-950/30',
+			title: 'text-amber-800 dark:text-amber-300'
 		},
 		CAUTION: {
-			border: 'border-rose-500',
-			text: 'text-rose-500',
-			icon: Bolt
+			label: 'Caution',
+			box: 'border-red-400 bg-red-50/70 dark:border-red-600 dark:bg-red-950/30',
+			title: 'text-red-700 dark:text-red-300'
 		}
 	};
 
-	export function alertComponent(
-		token: Token,
-		lexer: (source: string) => Token[] = marked.lexer
-	): AlertData | false {
-		const regExpStr = `^(?:\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\])\\s*?\n*`;
-		const regExp = new RegExp(regExpStr);
-		const matches = token.text?.match(regExp);
+	let {
+		type = 'NOTE',
+		children
+	}: {
+		type?: AlertType;
+		children?: Snippet;
+	} = $props();
 
-		if (matches && matches.length) {
-			const alertType = matches[1] as AlertType;
-			const newText = token.text.replace(regExp, '');
-			const newTokens = lexer(newText);
-			return {
-				type: alertType,
-				text: newText,
-				tokens: newTokens
-			};
-		}
-		return false;
-	}
+	const style = $derived(ALERT_STYLES[type] ?? ALERT_STYLES.NOTE);
 </script>
 
-<script lang="ts">
-	import Info from '$lib/components/icons/Info.svelte';
-	import Star from '$lib/components/icons/Star.svelte';
-	import LightBulb from '$lib/components/icons/LightBulb.svelte';
-	import Bolt from '$lib/components/icons/Bolt.svelte';
-	import ArrowRightCircle from '$lib/components/icons/ArrowRightCircle.svelte';
-	import MarkdownTokens from './MarkdownTokens.svelte';
-	import type { ComponentType } from 'svelte';
-
-	export let token: Token;
-	export let alert: AlertData;
-	export let id = '';
-	export let tokenIdx = 0;
-	export let allowEmbeds = false;
-	export let onTaskClick: ((event: MouseEvent) => void) | undefined = undefined;
-	export let onSourceClick: ((event: MouseEvent) => void) | undefined = undefined;
-</script>
-
-<!--
-
-Renders the following Markdown as alerts:
-
-> [!NOTE]
-> Example note
-
-> [!TIP]
-> Example tip
-
-> [!IMPORTANT]
-> Example important
-
-> [!CAUTION]
-> Example caution
-
-> [!WARNING]
-> Example warning
-
--->
-<div class={`border-l-4 pl-2.5 ${alertStyles[alert.type].border} my-0.5`}>
-	<div class="{alertStyles[alert.type].text} items-center flex gap-1 py-1.5">
-		<svelte:component this={alertStyles[alert.type].icon} className="inline-block size-4" />
-		<span class=" font-normal">{alert.type}</span>
-	</div>
-	<div class="pb-2">
-		<MarkdownTokens
-			id={`${id}-${tokenIdx}`}
-			tokens={alert.tokens}
-			{allowEmbeds}
-			{onTaskClick}
-			{onSourceClick}
-		/>
+<div class="my-2 rounded-r-lg border-l-4 px-3 py-2 text-sm {style.box}" role="note">
+	<div class="mb-1 text-xs font-semibold uppercase tracking-wide {style.title}">{style.label}</div>
+	<div class="text-gray-800 dark:text-gray-100">
+		{@render children?.()}
 	</div>
 </div>

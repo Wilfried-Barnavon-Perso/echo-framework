@@ -1,113 +1,73 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
-	import { getContext } from 'svelte';
+	import { Handle, Position } from '@xyflow/svelte';
+	import { getOutputText } from '$lib/utils/responseStream';
 
-	import ProfileImage from '../Messages/ProfileImage.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Heart from '$lib/components/icons/Heart.svelte';
-	import { getOutputText } from '../Messages/structuredOutput';
-	import { resolveLocalizedModelName } from '$lib/utils/localizedContent';
+	interface OverviewNodeData {
+		message: Record<string, any>;
+		userName?: string;
+		modelName?: string;
+		direction?: 'vertical' | 'horizontal';
+		isActive?: boolean;
+		onSelect?: (messageId: string) => void;
+	}
 
-	const i18n = getContext('i18n');
+	let { data }: { data: OverviewNodeData } = $props();
 
-	type $$Props = NodeProps;
-	export let data: $$Props['data'];
+	let content = $derived(
+		data?.message?.error?.content ||
+			getOutputText(data?.message?.output) ||
+			String(data?.message?.content ?? '')
+	);
+	let isUser = $derived(data?.message?.role === 'user');
+	let title = $derived(
+		isUser
+			? (data?.userName || 'User')
+			: (data?.modelName || data?.message?.modelName || data?.message?.model || 'Assistant')
+	);
+	let isHorizontal = $derived(data?.direction === 'horizontal');
 
-	const getMessageContent = (nodeData: any) =>
-		getOutputText(nodeData?.message?.output) || nodeData?.message?.content || '';
-
-	$: messageContent = getMessageContent(data);
-	$: previewClass = 'text-xs mt-0.5 line-clamp-2';
-	$: modelName = data?.model
-		? resolveLocalizedModelName(data.model, $i18n.language)
-		: data?.message?.modelName || data?.message?.model || 'Assistant';
+	function handleSelect() {
+		const id = data?.message?.id;
+		if (id && data?.onSelect) data.onSelect(String(id));
+	}
 </script>
 
 <div
-	class="px-4 py-3 shadow-md rounded-xl dark:bg-black bg-white border border-gray-100 dark:border-gray-900 w-60 h-20 group"
+	role="button"
+	tabindex="0"
+	onclick={handleSelect}
+	onkeydown={(e) => {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			handleSelect();
+		}
+	}}
+	class="h-20 w-60 cursor-pointer rounded-xl border bg-white px-3.5 py-2.5 shadow-sm transition dark:bg-gray-950 {data?.isActive
+		? 'border-sky-500 ring-1 ring-sky-500/40'
+		: 'border-gray-200 hover:border-gray-400 dark:border-gray-800 dark:hover:border-gray-600'}"
 >
-	<Tooltip
-		content={data?.message?.error ? data.message.error.content : messageContent}
-		class="w-full"
-		allowHTML={false}
-	>
-		{#if data.message.role === 'user'}
-			<div class="flex w-full">
-				<ProfileImage
-					src={`${WEBUI_API_BASE_URL}/users/${data.user.id}/profile/image`}
-					className={'size-5 -translate-y-[1px] flex-shrink-0'}
-				/>
-				<div class="ml-2 flex-1 min-w-0">
-					<div class=" flex justify-between items-center">
-						<div class="text-xs text-black dark:text-white font-normal line-clamp-1">
-							{data?.user?.name ?? 'User'}
-						</div>
-					</div>
+	<div class="flex h-full flex-col justify-between overflow-hidden">
+		<div class="truncate text-xs font-medium text-gray-900 dark:text-gray-100">
+			{title}
+		</div>
+		<div
+			class="line-clamp-2 text-xs {data?.message?.error
+				? 'text-red-500'
+				: 'text-gray-500 dark:text-gray-400'}"
+		>
+			{content || '…'}
+		</div>
+	</div>
 
-					{#if data?.message?.error}
-						<div class="text-red-500 {previewClass}">
-							{data.message.error.content}
-						</div>
-					{:else}
-						<div class="text-gray-500 {previewClass}">
-							{messageContent}
-						</div>
-					{/if}
-				</div>
-			</div>
-		{:else}
-			<div class="flex w-full">
-				<ProfileImage
-					src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${data.model?.id ?? data.message.model}&lang=${$i18n.language}`}
-					className={'size-5 -translate-y-[1px] flex-shrink-0'}
-				/>
-
-				<div class="ml-2 flex-1 min-w-0">
-					<div class=" flex justify-between items-center">
-						<div class="text-xs text-black dark:text-white font-normal line-clamp-1">
-							{modelName}
-						</div>
-
-						<button
-							class={data?.message?.favorite ? '' : 'hover-reveal'}
-							aria-label={data?.message?.favorite
-								? $i18n.t('Remove from favorites')
-								: $i18n.t('Add to favorites')}
-							on:click={() => {
-								data.message.favorite = !(data?.message?.favorite ?? false);
-							}}
-						>
-							<Heart
-								className="size-3 {data?.message?.favorite
-									? 'fill-red-500 stroke-red-500'
-									: 'hover:fill-red-500 hover:stroke-red-500'} "
-								strokeWidth="2.5"
-							/>
-						</button>
-					</div>
-
-					{#if data?.message?.error}
-						<div class="text-red-500 {previewClass}">
-							{data.message.error.content}
-						</div>
-					{:else}
-						<div class="text-gray-500 {previewClass}">
-							{messageContent}
-						</div>
-					{/if}
-				</div>
-			</div>
-		{/if}
-	</Tooltip>
 	<Handle
 		type="target"
-		position={data?.direction === 'horizontal' ? Position.Left : Position.Top}
-		class="w-2 rounded-full dark:bg-gray-900"
+		position={isHorizontal ? Position.Left : Position.Top}
+		class="!size-2 rounded-full !bg-gray-400 dark:!bg-gray-600"
 	/>
 	<Handle
 		type="source"
-		position={data?.direction === 'horizontal' ? Position.Right : Position.Bottom}
-		class="w-2 rounded-full dark:bg-gray-900"
+		position={isHorizontal ? Position.Right : Position.Bottom}
+		class="!size-2 rounded-full !bg-gray-400 dark:!bg-gray-600"
 	/>
 </div>

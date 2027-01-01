@@ -1,100 +1,105 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, createEventDispatcher } from 'svelte';
-	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher();
-
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import type { FolderDetail } from '$lib/apis/folders';
+	import type { ChatListItem } from '$lib/types';
+	import { folders, sharedFolders, refreshFolders } from '$lib/stores/folders';
+	import Icon from '$lib/components/icons/Icon.svelte';
+	import Section from './Section.svelte';
 	import RecursiveFolder from './RecursiveFolder.svelte';
+	import SharedFolderItem from './SharedFolderItem.svelte';
+	import FolderModal from './FolderModal.svelte';
+	import FolderShareModal from './FolderShareModal.svelte';
 
-	export let folderRegistry = {};
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	export let folders = {};
-	export let shiftKey = false;
+	let {
+		chats = [],
+		activeChatId = ''
+	}: {
+		chats?: ChatListItem[];
+		activeChatId?: string;
+	} = $props();
 
-	export let onDelete = () => {};
-	export let onFolderUnreadCounts = () => {};
+	let open = $state(true);
+	let modalOpen = $state(false);
+	let shareOpen = $state(false);
+	let editingFolder = $state<FolderDetail | null>(null);
+	let sharingFolder = $state<FolderDetail | null>(null);
+	let parentForNew = $state<string | null>(null);
 
-	let ownedList = [];
-	let sharedList = [];
+	const rootFolders = $derived($folders.filter((f) => !f.parent_id));
 
-	$: {
-		const rootKeys = Object.keys(folders)
-			.filter((key) => {
-				const f = folders[key];
-				if (!f.name) return false;
-				// Root folder: no parent, or shared folder whose parent isn't in our folders
-				if (f.shared) {
-					return !f.parent_id || !folders[f.parent_id];
-				}
-				return f.parent_id === null;
-			})
-			.sort((a, b) =>
-				(folders[a].name ?? '').localeCompare(folders[b].name ?? '', undefined, {
-					numeric: true,
-					sensitivity: 'base'
-				})
-			);
-		ownedList = rootKeys.filter((key) => !folders[key].shared);
-		sharedList = rootKeys.filter((key) => folders[key].shared);
-	}
-
-	const onItemMove = (e) => {
-		if (e.originFolderId) {
-			folderRegistry[e.originFolderId]?.setFolderItems();
+	const chatsByFolder = $derived.by(() => {
+		const map: Record<string, ChatListItem[]> = {};
+		for (const c of chats) {
+			if (!c.folder_id) continue;
+			(map[c.folder_id] ??= []).push(c);
 		}
+		return map;
+	});
+
+	const reload = () => {
+		const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+		void refreshFolders(token);
 	};
 </script>
 
-{#if ownedList.length > 0}
-	<div role="list">
-		{#each ownedList as folderId (folderId)}
-			<RecursiveFolder
-				className=""
-				bind:folderRegistry
-				{folders}
-				{folderId}
-				{shiftKey}
-				{onDelete}
-				{onItemMove}
-				{onFolderUnreadCounts}
-				on:import={(e) => {
-					dispatch('import', e.detail);
-				}}
-				on:update={(e) => {
-					dispatch('update', e.detail);
-				}}
-				on:change={(e) => {
-					dispatch('change', e.detail);
-				}}
-			/>
-		{/each}
-	</div>
-{/if}
+<Section title={$i18n.t('echo.shell.sidebar.folders')} bind:open>
+	{#snippet actions()}
+		<button
+			type="button"
+			aria-label={$i18n.t('echo.shell.folders.create_title')}
+			onclick={() => {
+				editingFolder = null;
+				parentForNew = null;
+				modalOpen = true;
+			}}
+			class="rounded p-0.5 text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-700 dark:hover:text-gray-100"
+		>
+			<Icon name="plus" className="size-3.5" />
+		</button>
+	{/snippet}
 
-{#if sharedList.length > 0}
-	<div class="w-full pl-2.5 text-[0.6875rem] text-gray-400 dark:text-gray-600 pt-2 pb-0.5">
-		{$i18n.t('Shared')}
-	</div>
-	<div role="list">
-		{#each sharedList as folderId (folderId)}
-			<RecursiveFolder
-				className=""
-				bind:folderRegistry
-				{folders}
-				{folderId}
-				{shiftKey}
-				{onDelete}
-				{onItemMove}
-				{onFolderUnreadCounts}
-				on:import={(e) => {
-					dispatch('import', e.detail);
-				}}
-				on:update={(e) => {
-					dispatch('update', e.detail);
-				}}
-				on:change={(e) => {
-					dispatch('change', e.detail);
-				}}
-			/>
-		{/each}
-	</div>
-{/if}
+	{#each rootFolders as folder (folder.id)}
+		<RecursiveFolder
+			{folder}
+			allFolders={$folders}
+			{chatsByFolder}
+			{activeChatId}
+			onEdit={(f) => {
+				editingFolder = f;
+				parentForNew = null;
+				modalOpen = true;
+			}}
+			onShare={(f) => {
+				sharingFolder = f;
+				shareOpen = true;
+			}}
+			onCreateSubfolder={(pid) => {
+				editingFolder = null;
+				parentForNew = pid;
+				modalOpen = true;
+			}}
+			onRefresh={reload}
+		/>
+	{/each}
+
+	{#if $sharedFolders.length > 0}
+		<div class="mt-1 border-t border-gray-200/70 pt-1 dark:border-gray-800">
+			{#each $sharedFolders as folder (folder.id)}
+				<SharedFolderItem {folder} {activeChatId} />
+			{/each}
+		</div>
+	{/if}
+</Section>
+
+<FolderModal
+	bind:show={modalOpen}
+	folder={editingFolder}
+	parentId={parentForNew}
+	onSaved={reload}
+/>
+<FolderShareModal bind:show={shareOpen} folder={sharingFolder} onSaved={reload} />

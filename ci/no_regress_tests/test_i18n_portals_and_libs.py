@@ -680,36 +680,36 @@ class TestBackendAndLibsI18n(unittest.TestCase):
         self.assertIn("T ", res_de)
 
     def test_http_utils_resolve_api_lang(self) -> None:
-        owui = types.ModuleType("open_webui")
-        owui_consts = types.ModuleType("open_webui.constants")
+        owui = types.ModuleType("echo_server")
+        owui.__path__ = []  # type: ignore[attr-defined]
+        owui_consts = types.ModuleType("echo_server.constants")
         owui_consts.ERROR_MESSAGES = SimpleNamespace(ACCESS_PROHIBITED="Forbidden")  # type: ignore[attr-defined]
-        owui_env = types.ModuleType("open_webui.env")
+        owui_env = types.ModuleType("echo_server.env")
         owui_env.WEBUI_AUTH_TRUSTED_EMAIL_HEADER = ""  # type: ignore[attr-defined]
-        owui_utils = types.ModuleType("open_webui.utils")
-        owui_auth = types.ModuleType("open_webui.utils.auth")
+        owui_auth = types.ModuleType("echo_server.auth")
         owui_auth.VERIFIED_USER_ROLES = {"user", "admin"}  # type: ignore[attr-defined]
         owui_auth.bearer_security = None  # type: ignore[attr-defined]
         owui_auth.get_current_user = None  # type: ignore[attr-defined]
         owui_auth.get_verified_user = None  # type: ignore[attr-defined]
         owui_auth.get_verified_user_by_token = None  # type: ignore[attr-defined]
-        owui_echo = types.ModuleType("open_webui.echo")
-        owui_runtime = types.ModuleType("open_webui.echo.runtime")
+        owui_echo = types.ModuleType("echo_server.echo")
+        owui_echo.__path__ = []  # type: ignore[attr-defined]
+        owui_runtime = types.ModuleType("echo_server.echo.runtime")
         owui_runtime.ensure_echo_sys_path = lambda: None  # type: ignore[attr-defined]
 
         stubs = {
-            "open_webui": owui,
-            "open_webui.constants": owui_consts,
-            "open_webui.env": owui_env,
-            "open_webui.utils": owui_utils,
-            "open_webui.utils.auth": owui_auth,
-            "open_webui.echo": owui_echo,
-            "open_webui.echo.runtime": owui_runtime,
+            "echo_server": owui,
+            "echo_server.constants": owui_consts,
+            "echo_server.env": owui_env,
+            "echo_server.auth": owui_auth,
+            "echo_server.echo": owui_echo,
+            "echo_server.echo.runtime": owui_runtime,
         }
         http_utils_path = (
             REPO_ROOT
             / "16-docker-echo-webui"
             / "backend"
-            / "open_webui"
+            / "echo_server"
             / "echo"
             / "http_utils.py"
         )

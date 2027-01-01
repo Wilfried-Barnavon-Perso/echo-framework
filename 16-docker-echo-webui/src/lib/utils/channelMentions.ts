@@ -1,10 +1,12 @@
-import { get } from 'svelte/store';
-import { searchUsers } from '$lib/apis/users';
-import { user } from '$lib/stores';
-import { echoActiveChannelStates } from '$lib/stores/echo';
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
+import { get } from 'svelte/store';
 import type { Node } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
+import { user } from '$lib/stores';
+import { echoActiveChannelStates } from '$lib/stores/echo';
 
 export type MentionItem = {
 	type: 'user' | 'model' | 'app' | 'channel';
@@ -12,8 +14,36 @@ export type MentionItem = {
 	label: string;
 };
 
+export interface MentionUserSearchResult {
+	users: Array<{ id: string; name: string }>;
+	total: number;
+}
+
+export type MentionUserSearchFn = (
+	token: string,
+	query: string,
+	sort: string,
+	order: string,
+	page: number
+) => Promise<MentionUserSearchResult | null>;
+
+export interface ChannelMentionCandidateOptions {
+	users: boolean;
+	apps?: boolean;
+	models: Array<{ id: string; name: string; direct?: boolean }>;
+	channels: Array<{ id: string; name?: unknown; type?: string | null }>;
+	searchUsers?: MentionUserSearchFn;
+}
+
+const MENTION_PREFIX_MAP: Record<MentionItem['type'], string> = {
+	user: 'U',
+	model: 'M',
+	app: 'A',
+	channel: 'C'
+};
+
 export const mentionAttributes = (item: MentionItem) => ({
-	id: `${{ user: 'U', model: 'M', app: 'A', channel: 'C' }[item.type]}:${item.id}|${item.label}`,
+	id: `${MENTION_PREFIX_MAP[item.type]}:${item.id}|${item.label}`,
 	label: item.label,
 	mentionSuggestionChar: item.type === 'channel' ? '#' : '@'
 });
@@ -39,7 +69,7 @@ const mentionTextBlocks = (doc: Node) => {
 	return blocks;
 };
 
-export const getMentionUserQueries = (doc: Node) => {
+export const getMentionUserQueries = (doc: Node): string[] => {
 	const queries = new Set<string>();
 	for (const { text } of mentionTextBlocks(doc)) {
 		for (const match of text.matchAll(
@@ -75,9 +105,8 @@ export const resolveMentions = (state: EditorState, items: MentionItem[]) => {
 	for (const { text, pos } of mentionTextBlocks(state.doc)) {
 		for (const match of text.matchAll(pattern)) {
 			if (!match[2]) continue;
-			const matches = names.get(match[2].toLowerCase())!;
-			// Ambiguous names require an explicit selection from the menu.
-			if (matches.size !== 1) continue;
+			const matches = names.get(match[2].toLowerCase());
+			if (!matches || matches.size !== 1) continue;
 			const item = [...matches.values()][0];
 			const from = pos + match.index! + match[1].length;
 			tr.replaceWith(
@@ -94,67 +123,61 @@ export const resolveMentions = (state: EditorState, items: MentionItem[]) => {
 	return tr;
 };
 
-export const buildChannelMentionUsers = (
-	members: Array<{ user_id: string; name: string; status?: string }> | null | undefined,
-	excludeUserId?: string | null
-): MentionItem[] =>
-	(members ?? [])
-		.filter(
-			(m) =>
-				m.status === 'joined' &&
-				Boolean(m.user_id) &&
-				(!excludeUserId || m.user_id !== excludeUserId)
-		)
-		.map((m) => ({ type: 'user' as const, id: m.user_id, label: m.name }))
-		.sort((a, b) => a.label.localeCompare(b.label));
-
 export const normalizeMentionText = (value: string): string =>
 	(value || '')
 		.normalize('NFD')
 		.replace(/[\u0300-\u036f]/g, '')
 		.toLowerCase();
 
+export const buildChannelMentionUsers = (
+	members: Array<{ user_id: string; name: string; status?: string }> | null | undefined,
+	excludeUserId?: string | null
+): MentionItem[] =>
+	(members ?? [])
+		.filter(
+			(member) =>
+				member.status === 'joined' &&
+				Boolean(member.user_id) &&
+				(!excludeUserId || member.user_id !== excludeUserId)
+		)
+		.map((member) => ({ type: 'user' as const, id: member.user_id, label: member.name }))
+		.sort((a, b) => a.label.localeCompare(b.label));
+
 export const getChannelMentionCandidates = async (
 	token: string,
 	channelId: string,
 	queries: string[],
-	options: {
-		users: boolean;
-		apps?: boolean;
-		models: { id: string; name: string; direct?: boolean }[];
-		channels: { id: string; name?: unknown; type?: string | null }[];
-	}
+	options: ChannelMentionCandidateOptions
 ): Promise<MentionItem[]> => {
 	const channelState = channelId ? get(echoActiveChannelStates)?.[channelId] : undefined;
 	if (channelState) {
 		const joinedUsers = buildChannelMentionUsers(channelState.members, get(user)?.id ?? null);
-		return [
-			{ type: 'model' as const, id: 'echo_orchestrator', label: 'Écho #0' },
-			...joinedUsers
-		];
+		return [{ type: 'model', id: 'echo_orchestrator', label: 'Écho #0' }, ...joinedUsers];
 	}
 
-	const users = options.users
-		? await Promise.all(
-			queries.map(async (query) => {
-				const found: { id: string; name: string }[] = [];
-				for (let page = 1; ; page++) {
-					const result = await searchUsers(token, query, 'name', 'asc', page);
-					if (!result) throw new Error('Failed to load mention suggestions');
-					found.push(...result.users);
-					if (!result.users.length || found.length >= result.total) break;
-				}
-				return found;
-			})
-		).then((results) => results.flat())
-		: [];
+	const users =
+		options.users && options.searchUsers
+			? await Promise.all(
+					queries.map(async (query) => {
+						const found: Array<{ id: string; name: string }> = [];
+						for (let page = 1; ; page++) {
+							const result = await options.searchUsers!(token, query, 'name', 'asc', page);
+							if (!result) throw new Error('Failed to load mention suggestions');
+							found.push(...result.users);
+							if (!result.users.length || found.length >= result.total) break;
+						}
+						return found;
+					})
+				).then((results) => results.flat())
+			: [];
+
 	return [
-		...users.map((u) => ({ type: 'user' as const, id: u.id, label: u.name })),
+		...users.map((entry) => ({ type: 'user' as const, id: entry.id, label: entry.name })),
 		...options.models
-			.filter((m) => !m.direct)
-			.map((m) => ({ type: 'model' as const, id: m.id, label: m.name })),
+			.filter((model) => !model.direct)
+			.map((model) => ({ type: 'model' as const, id: model.id, label: model.name })),
 		...options.channels
-			.filter((c) => c.type !== 'dm' && typeof c.name === 'string')
-			.map((c) => ({ type: 'channel' as const, id: c.id, label: c.name as string }))
+			.filter((channel) => channel.type !== 'dm' && typeof channel.name === 'string')
+			.map((channel) => ({ type: 'channel' as const, id: channel.id, label: channel.name as string }))
 	];
 };

@@ -1,22 +1,30 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	export let type = 'info';
-	export let content = '';
+	import type { Snippet } from 'svelte';
 
-	const classNames: Record<string, string> = {
-		info: 'bg-blue-500/20 text-blue-700 dark:text-blue-200 ',
-		success: 'bg-green-500/20 text-green-700 dark:text-green-200',
-		warning: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-200',
-		error: 'bg-red-500/20 text-red-700 dark:text-red-200',
-		muted: 'bg-gray-500/20 text-gray-700 dark:text-gray-200',
-		subtle: 'bg-gray-100/80 text-gray-500 dark:bg-gray-800/50 dark:text-gray-400'
+	type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+
+	const TONE_CLASSES: Record<BadgeTone, string> = {
+		neutral: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-200',
+		info: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+		success: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+		warning: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+		danger: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
 	};
+
+	let {
+		tone = 'neutral',
+		content = '',
+		children
+	}: {
+		tone?: BadgeTone;
+		content?: string;
+		children?: Snippet;
+	} = $props();
 </script>
 
-<div
-	class="font-normal {classNames[type] ?? classNames['info']} w-fit px-[0.3125rem] mr-0.5 {type ===
-	'subtle'
-		? 'shrink-0 whitespace-nowrap rounded-md text-[0.6875rem] leading-4 normal-case'
-		: 'rounded-lg text-xs uppercase line-clamp-1'}"
+<span
+	class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium {TONE_CLASSES[tone]}"
 >
-	{content}
-</div>
+	{#if children}{@render children()}{:else}{content}{/if}
+</span>

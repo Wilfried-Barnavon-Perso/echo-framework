@@ -4,7 +4,6 @@ pydantic==2.13.4
 python-multipart==0.0.32
 itsdangerous==2.2.0
 
-python-socketio==5.16.2
 orjson==3.11.9
 cryptography==48.0.1
 pyotp==2.9.0
@@ -13,36 +12,14 @@ bcrypt==5.0.0
 argon2-cffi==25.1.0
 PyJWT[crypto]==2.13.0
 authlib==1.7.2
-joserfc==1.7.4
 
-requests==2.34.2
 aiohttp==3.14.5 # do not update to 3.13.3 - broken
-aiocache==0.12.3
 aiofiles==25.1.0
 starlette-compress==1.7.1
 httpx[socks,http2,zstd,cli,brotli]==0.28.1
-httpx2==2.16.0
-starsessions[redis]==2.2.1
-python-mimeparse==2.0.0
-
-sqlalchemy[asyncio]==2.0.50
-aiosqlite==0.22.1
-alembic==1.18.4
-
-redis==8.0.1
 
 pytz==2026.2
 
-loguru==0.7.3
-asgiref==3.11.1
-
-# AI libraries
-mcp==2.3.0
-
-langchain-core==1.4.8
-
-ftfy==6.3.1
-chardet==7.4.3
 pypdf==6.21.2
 python-docx==1.2.0
 python-pptx==1.0.2
@@ -50,22 +27,10 @@ python-pptx==1.0.2
 Markdown==3.10.2
 beautifulsoup4==4.14.3
 lxml==6.1.1
-pandas==3.0.3
 openpyxl==3.1.5
 xlrd==2.0.2
-validators==0.35.0
-soundfile==0.13.1
 
 pillow==13.0.0
-
-pydub==0.25.1
-
-## Databases
-
-# mariadb==1.1.14 should be added if you want to support MariaDB
-# valkey-glide-sync==2.5.2 # optional: install manually if VECTOR_DB=valkey
-
-## LDAP
 
 ## Trace
 opentelemetry-api==1.42.1
@@ -73,15 +38,12 @@ opentelemetry-sdk==1.42.1
 opentelemetry-exporter-otlp==1.42.1
 opentelemetry-instrumentation==0.63b1
 opentelemetry-instrumentation-fastapi==0.63b1
-opentelemetry-instrumentation-sqlalchemy==0.63b1
-opentelemetry-instrumentation-redis==0.63b1
-opentelemetry-instrumentation-requests==0.63b1
 opentelemetry-instrumentation-logging==0.63b1
 opentelemetry-instrumentation-httpx==0.63b1
 opentelemetry-instrumentation-aiohttp-client==0.63b1
 opentelemetry-instrumentation-system-metrics==0.63b1
 
-## ECHO V6 Native Runtime Dependencies
+## ECHO V7 Native Runtime Dependencies
 asyncssh>=2.18.0,<3.0.0
 pybase64>=1.4.0,<2.0.0
 dulwich>=1.2.0,<2.0.0
@@ -90,4 +52,3 @@ edge-tts>=7.0.0,<8.0.0
 markitdown[docx,pptx,xlsx,xls,pdf]>=0.1.1,<1.0.0
 imageio-ffmpeg>=0.5.1,<1.0.0
 filetype>=1.2.0,<2.0.0
-typer>=0.15.0,<1.0.0

@@ -4,16 +4,16 @@
 """
 title: ECHO Audit KISS/SSOT
 author: Wilfried BARNAVON
-version: 7.0.0.7
-description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b..V7-10).
+version: 7.0.0.8
+description: Audit AST deterministe KISS/SSOT et gardes frontiere Apache 2.0 (Lots 1..5 + V7-08b..V7-16).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.8: Lot V7-16 — Bascule des chemins open_webui/echo -> echo_server/echo et v7_ui -> src, extension SPDX Apache-2.0 à 100 % de src/, et ajout de la passe #16 audit_zero_open_webui_references.
 # 7.0.0.7: Lot V7-10 (fix(v7-contract)) — Exemption nominative _V7_LAYER_SQLITE3_TRANSPLANTED_ECHO_EXEMPT pour echo/chat_windowing.py et echo/routers/telemetry.py (bases SQLite RO non-webui.db).
 # 7.0.0.6: Lot V7-09 (Option A) — Plafonds nominatifs anti-croissance _V7_LOC_TRANSPLANTED_ECHO_BUDGETS dans audit_v7_modularity_loc_budget pour les 6 fichiers souverains V6 transplantés > 900 L.
 # 7.0.0.5: Lot V7-08b — Inclusion echo_paths.py dans extra_files et ajout des 5 gardes AST V7 (#11 étagement 3->2->1->0, #12 encapsulation inter-modules, #13 budget LOC, #14 anti-bloat DEFAULT_*, #15 parité doc 7.0.0.X).
 # 7.0.0.4: Lot V7-08 — Inclusion de 14-owui-libs/echo_scheduler.py dans extra_files.
-# 7.0.0.3: Lot V7-07 — Inclusion de 14-owui-libs/echo_turn_engine.py dans extra_files.
 
 from __future__ import annotations
 
@@ -34,6 +34,18 @@ ENGINES_DIR = LIBS_DIR / "engines"
 MAX_LOC_ENGINE_FILE = 550
 V7_MAX_LOC_ECHO_SERVER_PY = 900
 V7_MAX_LOC_V7_UI_SVELTE = 600
+# Préfixes Zone A transplantés intacts depuis V6 (exemptés du plafond 600 L et fetch direct #11/#13).
+_V7_ZONE_A_LEGACY_EXEMPT_PREFIXES: tuple[str, ...] = (
+    "lib/apis/echo/",
+    "lib/components/echo/",
+    "lib/utils/echo/",
+    "lib/components/chat/Settings/llm_auth/",
+    "lib/components/admin/Settings/EchoAdminModels.svelte",
+    "lib/components/chat/Messages/EchoCompactionBoundary.svelte",
+    "lib/components/chat/Settings/LlmAuth.svelte",
+    "lib/utils/echoPrint.ts",
+    "lib/utils/remoteKeyboard.ts",
+)
 # Plafonds nominatifs anti-croissance (Option A V7-09) pour les 6 fichiers souverains V6 transplantés > 900 L.
 _V7_LOC_TRANSPLANTED_ECHO_BUDGETS: dict[str, int] = {
     "echo/storage.py": 1120,
@@ -194,7 +206,6 @@ def audit_echo_frontend_apache2_boundary(
     sovereign_singles = (
         webui_src / "lib" / "utils" / "echoPrint.ts",
         webui_src / "lib" / "utils" / "remoteKeyboard.ts",
-        webui_src / "lib" / "utils" / "remoteKeyboard.test.ts",
         webui_src / "lib" / "components" / "admin" / "Settings" / "EchoAdminModels.svelte",
         webui_src / "lib" / "components" / "chat" / "Messages" / "EchoCompactionBoundary.svelte",
         webui_src / "lib" / "components" / "chat" / "Settings" / "LlmAuth.svelte",
@@ -214,6 +225,24 @@ def audit_echo_frontend_apache2_boundary(
     for fpath in sovereign_singles:
         if fpath.is_file() and fpath.suffix in exts:
             targets_map[fpath.resolve()] = fpath
+
+    # Pass #9 V7 : vérifie SPDX Apache-2.0 sur 100 % de 16-docker-echo-webui/src/
+    all_spdx_scanned = 0
+    if webui_src.is_dir():
+        for fpath in sorted(webui_src.rglob("*")):
+            if fpath.is_file() and fpath.suffix in exts:
+                all_spdx_scanned += 1
+                try:
+                    rel_spdx = fpath.resolve().relative_to(root_ref.resolve()).as_posix()
+                except ValueError:
+                    rel_spdx = fpath.as_posix()
+                try:
+                    header_all = "\n".join(fpath.read_text(encoding="utf-8").splitlines()[:10])
+                except OSError as exc:
+                    errors.append(f"ECHO_FRONTEND_READ_ERROR: {rel_spdx}: {exc}")
+                    continue
+                if "SPDX-License-Identifier: Apache-2.0" not in header_all:
+                    errors.append(f"ECHO_FRONTEND_MISSING_APACHE_SPDX: {rel_spdx}")
 
     sovereign_set = set(targets_map.keys())
     components_dir = (webui_src / "lib" / "components").resolve()
@@ -278,7 +307,7 @@ def audit_echo_frontend_apache2_boundary(
                         errors.append(
                             f"ECHO_FRONTEND_OWUI_COMPONENT_IMPORT_FORBIDDEN: {rel_posix} ({spec})"
                         )
-    return scanned
+    return max(scanned, all_spdx_scanned)
 
 
 def _collect_imports(py_file: Path) -> set[str]:
@@ -495,10 +524,15 @@ def audit_v7_layered_architecture(repo_root: Path, errors: list[str]) -> int:
                 elif isinstance(node, ast.Attribute) and node.attr == "open_webui_db":
                     errors.append(f"V7_LAYER_SERVER_OPEN_WEBUI_DB_FORBIDDEN: {rel}:{node.lineno}")
 
-    # 3. v7_ui/**/*.svelte interdit tout appel direct fetch(
+    # 3. 16-docker-echo-webui/src/**/*.svelte interdit tout appel direct fetch( (hors Zone A legacy)
     v7_ui_dir = repo_root / "16-docker-echo-webui" / "v7_ui"
+    if not v7_ui_dir.is_dir():
+        v7_ui_dir = repo_root / "16-docker-echo-webui" / "src"
     if v7_ui_dir.is_dir():
         for sf in sorted(v7_ui_dir.rglob("*.svelte")):
+            rel_ui = sf.relative_to(v7_ui_dir).as_posix()
+            if _is_v7_zone_a_legacy(rel_ui):
+                continue
             rel = sf.relative_to(repo_root).as_posix()
             try:
                 raw = sf.read_text(encoding="utf-8")
@@ -576,8 +610,13 @@ def audit_v7_modularity_loc_budget(repo_root: Path, errors: list[str]) -> int:
                     f"V7_ECHO_SERVER_LOC_BUDGET_EXCEEDED: {rel} ({loc} > {limit})"
                 )
     v7_ui_dir = repo_root / "16-docker-echo-webui" / "v7_ui"
+    if not v7_ui_dir.is_dir():
+        v7_ui_dir = repo_root / "16-docker-echo-webui" / "src"
     if v7_ui_dir.is_dir():
         for sf in sorted(v7_ui_dir.rglob("*.svelte")):
+            rel_ui = sf.relative_to(v7_ui_dir).as_posix()
+            if _is_v7_zone_a_legacy(rel_ui):
+                continue
             rel = sf.relative_to(repo_root).as_posix()
             loc = len(sf.read_text(encoding="utf-8", errors="ignore").splitlines())
             scanned += 1
@@ -680,6 +719,107 @@ def audit_v7_docs_version_parity(repo_root: Path, errors: list[str]) -> int:
     return len(checks)
 
 
+def _is_v7_zone_a_legacy(rel_from_src: str) -> bool:
+    for prefix in _V7_ZONE_A_LEGACY_EXEMPT_PREFIXES:
+        if prefix.endswith("/"):
+            if rel_from_src.startswith(prefix):
+                return True
+        elif rel_from_src == prefix:
+            return True
+    return False
+
+
+def _docstring_node_ids(tree: ast.AST) -> set[int]:
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                ids.add(id(node.body[0].value))
+    return ids
+
+
+def audit_zero_open_webui_references(repo_root: Path, errors: list[str]) -> int:
+    """Pass #16 (V7-16) : garantit zéro référence/import open_webui, sqlalchemy ou alembic résiduel."""
+    forbidden_paths = (
+        "16-docker-echo-webui/backend/open_webui",
+        "16-docker-echo-webui/UPSTREAM_LOCK.json",
+        "16-docker-echo-webui/LICENSE_HISTORY",
+        "16-docker-echo-webui/pyproject.toml",
+    )
+    for rel_p in forbidden_paths:
+        if (repo_root / rel_p).exists():
+            errors.append(f"OPEN_WEBUI_LEGACY_PATH_PRESENT: {rel_p}")
+
+    pkg_json = repo_root / "16-docker-echo-webui" / "package.json"
+    if pkg_json.is_file():
+        pkg_text = pkg_json.read_text(encoding="utf-8", errors="ignore")
+        if "open-webui" in pkg_text:
+            errors.append("OPEN_WEBUI_PACKAGE_JSON_LEAK: 16-docker-echo-webui/package.json")
+
+    excluded_parts = {".git", ".tmp_audit", "node_modules", "__pycache__"}
+    self_resolved = (repo_root / "ci" / "audit_kiss_ssot.py").resolve()
+    no_orm_prefix_re = re.compile(r"^1[0-6]-")
+    scanned = 0
+    for pyf in sorted(repo_root.rglob("*.py")):
+        rel_parts = pyf.relative_to(repo_root).parts
+        if any(part in excluded_parts or part.startswith(".venv") for part in rel_parts):
+            continue
+        if pyf.resolve() == self_resolved:
+            continue
+        rel = pyf.relative_to(repo_root).as_posix()
+        try:
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"OPEN_WEBUI_AST_PARSE_ERROR: {rel}: {exc}")
+            continue
+        scanned += 1
+        in_core_echo = bool(rel_parts and no_orm_prefix_re.match(rel_parts[0]))
+        doc_ids = _docstring_node_ids(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "open_webui" or alias.name.startswith("open_webui."):
+                        errors.append(f"ZERO_OWUI_IMPORT_FORBIDDEN: {rel}:{node.lineno} ({alias.name})")
+                    elif in_core_echo and (
+                        alias.name in ("sqlalchemy", "alembic")
+                        or alias.name.startswith(("sqlalchemy.", "alembic."))
+                    ):
+                        errors.append(f"ZERO_OWUI_ORM_IMPORT_FORBIDDEN: {rel}:{node.lineno} ({alias.name})")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == "open_webui" or mod.startswith("open_webui."):
+                    errors.append(f"ZERO_OWUI_IMPORT_FORBIDDEN: {rel}:{node.lineno} ({mod})")
+                elif in_core_echo and (
+                    mod in ("sqlalchemy", "alembic")
+                    or mod.startswith(("sqlalchemy.", "alembic."))
+                ):
+                    errors.append(f"ZERO_OWUI_ORM_IMPORT_FORBIDDEN: {rel}:{node.lineno} ({mod})")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if fname in ("import_module", "__import__") and node.args:
+                    arg0 = node.args[0]
+                    if (
+                        isinstance(arg0, ast.Constant)
+                        and isinstance(arg0.value, str)
+                        and (arg0.value == "open_webui" or arg0.value.startswith("open_webui."))
+                    ):
+                        errors.append(f"ZERO_OWUI_DYNAMIC_IMPORT_FORBIDDEN: {rel}:{node.lineno} ({arg0.value})")
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in doc_ids
+                and ("/open_webui/" in node.value or "\\open_webui\\" in node.value)
+            ):
+                errors.append(f"ZERO_OWUI_PATH_LITERAL_FORBIDDEN: {rel}:{node.lineno}")
+    return scanned
+
+
 def main() -> int:
     errors: list[str] = []
     engine_files = sorted(ENGINES_DIR.rglob("*.py"))
@@ -717,14 +857,14 @@ def main() -> int:
         LIBS_DIR / "echo_audio.py",
         LIBS_DIR / "echo_ui.py",
         LIBS_DIR / "echo_window_manager.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "models_admin.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "llm_auth.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "cognition.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "codex.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "meta_artifacts.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "wm.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "channels_service.py",
-        ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "storage.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "models_admin.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "llm_auth.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "cognition.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "codex.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "meta_artifacts.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "wm.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "channels_service.py",
+        ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "storage.py",
         ROOT / "20-docker-admin-manager" / "routes" / "routes.py",
         ROOT / "20-docker-admin-manager" / "services" / "semantic_pruning.py",
         ROOT / "27-docker-user-manager" / "services" / "export_service.py",
@@ -736,14 +876,14 @@ def main() -> int:
     ]
     lot5_files = {
         (LIBS_DIR / "echo_window_manager.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "models_admin.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "llm_auth.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "cognition.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "codex.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "meta_artifacts.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "wm.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "channels_service.py").resolve(),
-        (ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "storage.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "models_admin.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "llm_auth.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "cognition.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "codex.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "meta_artifacts.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "wm.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "channels_service.py").resolve(),
+        (ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "storage.py").resolve(),
         (ROOT / "20-docker-admin-manager" / "routes" / "routes.py").resolve(),
         (ROOT / "20-docker-admin-manager" / "services" / "semantic_pruning.py").resolve(),
         (ROOT / "27-docker-user-manager" / "services" / "export_service.py").resolve(),
@@ -780,16 +920,16 @@ def main() -> int:
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "apis" / "echo" / "models_admin.ts",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "stores" / "echo" / "index.ts",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "admin" / "Settings" / "EchoAdminModels.svelte",
-        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "admin" / "Settings.svelte",
+        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "admin" / "AdminSettings.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "LlmAuth.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "llm_auth" / "registry.ts",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "llm_auth" / "EngineCard.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "llm_auth" / "SecretFieldsAuth.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "llm_auth" / "PkceSshAuth.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "llm_auth" / "EngineQuotaPanel.svelte",
-        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "Settings" / "Audio.svelte",
-        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "SettingsModal.svelte",
-        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "ModelSelector.svelte",
+        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "settings" / "Audio.svelte",
+        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "settings" / "EchoSettingsModal.svelte",
+        ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "chat" / "MessageInput" / "ModelSelector.svelte",
         ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "echo" / "EchoContextGauge.svelte",
     ]
     all_files = engine_files + [f for f in extra_files if f.exists()]
@@ -1024,8 +1164,8 @@ def main() -> int:
                         ):
                             errors.append(f"OPEN_WEBUI_IMPORT_FORBIDDEN: {rel_posix}:{node.lineno}")
 
-    # 8. Garde frontière Apache 2.0 Lot 4 : zéro import ORM/models/internal.db/config dans open_webui/echo/
-    audit_echo_backend_orm_boundary(ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo", errors)
+    # 8. Garde frontière Apache 2.0 Lot 4 : zéro import ORM/models/internal.db/config dans echo_server/echo/
+    audit_echo_backend_orm_boundary(ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo", errors)
 
     # 9. Garde frontière Apache 2.0 Lot 5 : SPDX + zéro import composant hôte OWUI dans Zone A UI
     audited_echo_frontend = audit_echo_frontend_apache2_boundary(
@@ -1035,12 +1175,13 @@ def main() -> int:
     # 10. Garde protocole EchoEvents : zéro appel legacy .status() hors echo_events.py
     audited_events_status = audit_no_legacy_events_status(ROOT, errors)
 
-    # 11..15. Gardes mécaniques AST V7 (V7-08b)
+    # 11..16. Gardes mécaniques AST V7 (V7-08b + V7-16)
     audited_v7_layers = audit_v7_layered_architecture(ROOT, errors)
     audited_v7_priv = audit_v7_no_private_cross_module_access(ROOT, errors)
     audited_v7_loc = audit_v7_modularity_loc_budget(ROOT, errors)
     audited_v7_defaults = audit_v7_no_single_use_default_constants(ROOT, errors)
     audited_v7_doc_parity = audit_v7_docs_version_parity(ROOT, errors)
+    audited_v7_zero_owui = audit_zero_open_webui_references(ROOT, errors)
 
     print(
         f"Audited {len(engine_files)} engine files + {len(extra_files)} core files "
@@ -1048,7 +1189,8 @@ def main() -> int:
         f"+ {audited_echo_frontend} sovereign UI Apache 2.0 files "
         f"+ {audited_events_status} EchoEvents status files "
         f"+ V7 AST guards (layers={audited_v7_layers}, encap={audited_v7_priv}, "
-        f"loc={audited_v7_loc}, defaults={audited_v7_defaults}, doc_parity={audited_v7_doc_parity})."
+        f"loc={audited_v7_loc}, defaults={audited_v7_defaults}, doc_parity={audited_v7_doc_parity}, "
+        f"zero_owui={audited_v7_zero_owui})."
     )
     if errors:
         print("AUDIT_FAIL:")

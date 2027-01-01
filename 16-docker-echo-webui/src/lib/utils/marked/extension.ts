@@ -1,129 +1,139 @@
-import { decode } from 'html-entities';
-import { type Token, type TokenizerThis } from 'marked';
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-// Helper function to find matching closing tag
-function findMatchingClosingTag(src: string, openTag: string, closeTag: string): number {
+import type { MarkedExtension, Token, TokenizerThis, Tokens } from 'marked';
+
+export type DetailsAttributes = Record<string, string>;
+
+export interface DetailsToken extends Tokens.Generic {
+	type: 'details';
+	raw: string;
+	text: string;
+	summary: string;
+	attributes: DetailsAttributes;
+	tokens: Token[];
+}
+
+export interface UnderlineToken extends Tokens.Generic {
+	type: 'underline';
+	raw: string;
+	text: string;
+	tokens: Token[];
+}
+
+const TRACKED_DETAILS_ATTRS = new Set([
+	'type',
+	'id',
+	'name',
+	'display_label',
+	'running_label',
+	'arguments',
+	'result',
+	'files',
+	'embeds',
+	'done',
+	'status',
+	'duration',
+	'hidden'
+]);
+
+export function findMatchingClosingTag(src: string, openTag: string, closeTag: string): number {
+	const lowerSrc = src.toLowerCase();
+	const lowerOpen = openTag.toLowerCase();
+	const lowerClose = closeTag.toLowerCase();
 	let depth = 1;
 	let index = openTag.length;
-	while (depth > 0 && index < src.length) {
-		if (src.startsWith(openTag, index)) {
-			depth++;
-		} else if (src.startsWith(closeTag, index)) {
-			depth--;
-		}
-		if (depth > 0) {
-			index++;
+
+	while (index < src.length) {
+		const nextOpen = lowerSrc.indexOf(lowerOpen, index);
+		const nextClose = lowerSrc.indexOf(lowerClose, index);
+		if (nextClose === -1) return -1;
+
+		if (nextOpen !== -1 && nextOpen < nextClose) {
+			const afterChar = src.charAt(nextOpen + lowerOpen.length);
+			if (afterChar === '' || /[\s>/]/.test(afterChar)) {
+				depth += 1;
+			}
+			index = nextOpen + lowerOpen.length;
+		} else {
+			depth -= 1;
+			if (depth === 0) return nextClose;
+			index = nextClose + lowerClose.length;
 		}
 	}
-	return depth === 0 ? index + closeTag.length : -1;
+	return -1;
 }
 
-// Function to parse attributes from tag
-function parseAttributes(tag: string): { [key: string]: string } {
-	const attributes: { [key: string]: string } = {};
-	const attrRegex = /(\w+)="(.*?)"/g;
-	let match;
-	while ((match = attrRegex.exec(tag)) !== null) {
-		attributes[match[1]] = match[2];
+export function parseTagAttributes(attrString: string): DetailsAttributes {
+	const attrs: DetailsAttributes = {};
+	const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+	let match: RegExpExecArray | null;
+	while ((match = attrRe.exec(attrString)) !== null) {
+		const key = match[1].toLowerCase();
+		if (!TRACKED_DETAILS_ATTRS.has(key) && key !== 'open') continue;
+		attrs[key] = match[2] ?? match[3] ?? match[4] ?? 'true';
 	}
-	return attributes;
+	return attrs;
 }
 
-function detailsTokenizer(this: TokenizerThis, src: string) {
-	// Updated regex to capture attributes inside <details>
-	const detailsRegex = /^<details(\s+[^>]*)?>\n/;
-	const summaryRegex = /^<summary>(.*?)<\/summary>\n/;
-
-	const detailsMatch = detailsRegex.exec(src);
-	if (detailsMatch) {
-		const endIndex = findMatchingClosingTag(src, '<details', '</details>');
-		if (endIndex === -1) return;
-
-		const fullMatch = src.slice(0, endIndex);
-		const detailsTag = detailsMatch[0];
-		const attributes = parseAttributes(detailsTag); // Parse attributes from <details>
-
-		let content = fullMatch.slice(detailsTag.length, -10).trim(); // Remove <details> and </details>
-		let summary = '';
-
-		const summaryMatch = summaryRegex.exec(content);
-		if (summaryMatch) {
-			summary = summaryMatch[1].trim();
-			content = content.slice(summaryMatch[0].length).trim();
-		}
-
-		const tokens: Token[] = [];
-		if (attributes.type !== 'tool_calls') {
-			this.lexer.blockTokens(decode(content), tokens);
-		}
-
-		return {
-			type: 'details',
-			raw: fullMatch,
-			summary: summary,
-			text: content,
-			tokens,
-			attributes: attributes // Include extracted attributes from <details>
-		};
-	}
-}
-
-function detailsStart(src: string) {
-	return src.match(/^<details[\s>]/) ? 0 : -1;
-}
-
-function lheadingTokenizer(this: any, src: string): any {
-	const cap = this.rules.block.lheading.exec(src);
-	const detailsIndex = cap?.[1]?.search(/\n<details[\s>]/) ?? -1;
-	if (!cap || detailsIndex === -1) return false;
-
-	const raw = cap[1].slice(0, detailsIndex + 1);
-	const text = raw.slice(0, -1);
-	return {
-		type: 'paragraph',
-		raw,
-		text,
-		tokens: this.lexer.inline(text)
-	};
-}
-
-function detailsRenderer(token: any) {
-	const attributesString = token.attributes
-		? Object.entries(token.attributes)
-				.map(([key, value]) => `${key}="${value}"`)
-				.join(' ')
-		: '';
-
-	return `<details ${attributesString}>
-  ${token.summary ? `<summary>${token.summary}</summary>` : ''}
-  ${token.text}
-  </details>`;
-}
-
-// Extension wrapper function
 function detailsExtension() {
 	return {
 		name: 'details',
-		level: 'block',
-		start: detailsStart,
-		tokenizer: detailsTokenizer,
-		renderer: detailsRenderer
-	};
-}
+		level: 'block' as const,
+		start(src: string) {
+			const match = src.match(/<details(?:\s|>)/i);
+			return match ? match.index : undefined;
+		},
+		tokenizer(this: TokenizerThis, src: string): DetailsToken | undefined {
+			const openMatch = src.match(/^<details([^>]*)>/i);
+			if (!openMatch) return undefined;
 
-function underlineRenderer(this: any, token: any) {
-	return `<u>${this.parser.parseInline(token.tokens)}</u>`;
+			const endIndex = findMatchingClosingTag(src, '<details', '</details>');
+			if (endIndex === -1) return undefined;
+
+			const raw = src.slice(0, endIndex + '</details>'.length);
+			const attributes = parseTagAttributes(openMatch[1] || '');
+			const inner = src.slice(openMatch[0].length, endIndex);
+
+			let summary = '';
+			let content = inner;
+			const summaryMatch = inner.match(/^\s*<summary[^>]*>([\s\S]*?)<\/summary>/i);
+			if (summaryMatch) {
+				summary = summaryMatch[1].trim();
+				content = inner.slice(summaryMatch[0].length);
+			}
+			const trimmed = content.trim();
+			const tokens = attributes.type === 'tool_calls' ? [] : this.lexer.blockTokens(trimmed);
+
+			return {
+				type: 'details',
+				raw,
+				text: trimmed,
+				summary,
+				attributes,
+				tokens
+			};
+		},
+		renderer(token: Tokens.Generic) {
+			const detail = token as DetailsToken;
+			const openAttr = detail.attributes.open ? ' open' : '';
+			return `<details${openAttr}><summary>${detail.summary}</summary>${detail.text}</details>`;
+		}
+	};
 }
 
 function underlineExtension() {
 	return {
 		name: 'underline',
-		level: 'inline',
-		start: (src: string) => src.indexOf('<u>'),
-		tokenizer(this: any, src: string) {
-			const match = /^<u>([\s\S]+?)<\/u>/.exec(src);
-			if (!match) return;
-
+		level: 'inline' as const,
+		start(src: string) {
+			const idx = src.indexOf('<u>');
+			return idx >= 0 ? idx : undefined;
+		},
+		tokenizer(this: TokenizerThis, src: string): UnderlineToken | undefined {
+			const match = src.match(/^<u>([\s\S]+?)<\/u>/i);
+			if (!match) return undefined;
 			return {
 				type: 'underline',
 				raw: match[0],
@@ -131,15 +141,25 @@ function underlineExtension() {
 				tokens: this.lexer.inlineTokens(match[1])
 			};
 		},
-		renderer: underlineRenderer
+		renderer(token: Tokens.Generic) {
+			return `<u>${(token as UnderlineToken).text}</u>`;
+		}
 	};
 }
 
-export default function (options = {}) {
+// Empêche une ligne suivie de <details ...> d'être interprétée comme un titre Setext.
+export function lheadingTokenizer(src: string): Tokens.Heading | false | undefined {
+	if (/^[^\n]+\n[ \t]*<details(?:\s|>)/i.test(src)) {
+		return undefined;
+	}
+	return false;
+}
+
+export function createDetailsAndUnderlineExtension(): MarkedExtension {
 	return {
+		extensions: [detailsExtension(), underlineExtension()],
 		tokenizer: {
-			lheading: lheadingTokenizer as any
-		},
-		extensions: [detailsExtension(), underlineExtension()]
+			lheading: lheadingTokenizer
+		}
 	};
 }

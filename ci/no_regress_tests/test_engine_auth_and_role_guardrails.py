@@ -61,7 +61,7 @@ def tearDownModule() -> None:
     _ISOLATION_GUARD.restore()
 
 
-LLM_AUTH_PATH = BACKEND_DIR / "open_webui" / "echo" / "routers" / "llm_auth.py"
+LLM_AUTH_PATH = BACKEND_DIR / "echo_server" / "echo" / "routers" / "llm_auth.py"
 
 
 MIGRATION_012_PATH = LIBS_DIR / "migrations" / "012_canonicalize_engine_credentials.py"
@@ -75,33 +75,33 @@ OAUTH_FLOW_PATH = LIBS_DIR / "engines" / "gemini_codeassist" / "oauth_flow.py"
 
 def _make_owui_stubs() -> dict[str, types.ModuleType]:
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
     http_utils_mod.get_echo_verified_user = lambda: None
     http_utils_mod.resolve_api_lang = lambda request=None, user=None: "fr"
-    runtime_mod = types.ModuleType("open_webui.echo.runtime")
+    runtime_mod = types.ModuleType("echo_server.echo.runtime")
     runtime_mod.ensure_echo_sys_path = lambda: None
-    identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+    identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
     identity_mod.ensure_user_identity_db = lambda user_id, email="", name="": echo_db_schema.ensure_db(
         echo_paths.get_echo_identity_db_path(echo_paths.sanitize_echo_id(user_id)),
         echo_db_schema.DB_KIND_IDENTITY,
     )
-    routers_pkg = types.ModuleType("open_webui.echo.routers")
-    routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
+    routers_pkg = types.ModuleType("echo_server.echo.routers")
+    routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
     stubs = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils_mod,
-        "open_webui.echo.runtime": runtime_mod,
-        "open_webui.echo.identity_bridge": identity_mod,
-        "open_webui.echo.routers": routers_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils_mod,
+        "echo_server.echo.runtime": runtime_mod,
+        "echo_server.echo.identity_bridge": identity_mod,
+        "echo_server.echo.routers": routers_pkg,
     }
     helpers_mod = _load_module(
-        "open_webui.echo.routers._engine_auth_helpers",
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "_engine_auth_helpers.py",
+        "echo_server.echo.routers._engine_auth_helpers",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "_engine_auth_helpers.py",
         stubs,
     )
-    stubs["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+    stubs["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
     return stubs
 
 
@@ -567,31 +567,31 @@ def _load_visual_tool_module():
 
 def _load_llm_auth_module():
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    http_utils = types.ModuleType("open_webui.echo.http_utils")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    http_utils = types.ModuleType("echo_server.echo.http_utils")
     http_utils.get_echo_verified_user = lambda: None
     http_utils.resolve_api_lang = lambda request=None, user=None: "fr"
-    id_bridge = types.ModuleType("open_webui.echo.identity_bridge")
+    id_bridge = types.ModuleType("echo_server.echo.identity_bridge")
     id_bridge.ensure_user_identity_db = lambda *args, **kwargs: None
-    runtime = types.ModuleType("open_webui.echo.runtime")
+    runtime = types.ModuleType("echo_server.echo.runtime")
     runtime.ensure_echo_sys_path = lambda: None
 
-    routers_pkg = types.ModuleType("open_webui.echo.routers")
-    routers_dir = REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers"
+    routers_pkg = types.ModuleType("echo_server.echo.routers")
+    routers_dir = REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers"
     routers_pkg.__path__ = [str(routers_dir)]
 
     stubs = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils,
-        "open_webui.echo.identity_bridge": id_bridge,
-        "open_webui.echo.runtime": runtime,
-        "open_webui.echo.routers": routers_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils,
+        "echo_server.echo.identity_bridge": id_bridge,
+        "echo_server.echo.runtime": runtime,
+        "echo_server.echo.routers": routers_pkg,
     }
     path = routers_dir / "llm_auth.py"
     with mock.patch.dict(sys.modules, stubs):
         h_spec = importlib.util.spec_from_file_location(
-            "open_webui.echo.routers._engine_auth_helpers",
+            "echo_server.echo.routers._engine_auth_helpers",
             routers_dir / "_engine_auth_helpers.py",
         )
         assert h_spec and h_spec.loader
@@ -600,7 +600,7 @@ def _load_llm_auth_module():
         h_spec.loader.exec_module(helpers_mod)
         stubs[h_spec.name] = helpers_mod
 
-        spec = importlib.util.spec_from_file_location("open_webui.echo.routers.llm_auth_test", path)
+        spec = importlib.util.spec_from_file_location("echo_server.echo.routers.llm_auth_test", path)
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = mod

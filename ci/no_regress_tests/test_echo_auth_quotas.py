@@ -570,30 +570,30 @@ class TestEchoAuthQuotas(unittest.TestCase, _IsolatedIdentityMixin):
 
 def _load_llm_auth_module_for_quotas():
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    http_utils = types.ModuleType("open_webui.echo.http_utils")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    http_utils = types.ModuleType("echo_server.echo.http_utils")
     http_utils.get_echo_verified_user = lambda: None
     http_utils.resolve_api_lang = lambda request=None, user=None: "fr"
-    id_bridge = types.ModuleType("open_webui.echo.identity_bridge")
+    id_bridge = types.ModuleType("echo_server.echo.identity_bridge")
     id_bridge.ensure_user_identity_db = lambda *args, **kwargs: None
-    runtime = types.ModuleType("open_webui.echo.runtime")
+    runtime = types.ModuleType("echo_server.echo.runtime")
     runtime.ensure_echo_sys_path = lambda: None
 
-    routers_pkg = types.ModuleType("open_webui.echo.routers")
-    routers_dir = REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers"
+    routers_pkg = types.ModuleType("echo_server.echo.routers")
+    routers_dir = REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers"
     routers_pkg.__path__ = [str(routers_dir)]
 
     stubs = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils,
-        "open_webui.echo.identity_bridge": id_bridge,
-        "open_webui.echo.runtime": runtime,
-        "open_webui.echo.routers": routers_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils,
+        "echo_server.echo.identity_bridge": id_bridge,
+        "echo_server.echo.runtime": runtime,
+        "echo_server.echo.routers": routers_pkg,
     }
     with mock.patch.dict(sys.modules, stubs):
         h_spec = importlib.util.spec_from_file_location(
-            "open_webui.echo.routers._engine_auth_helpers",
+            "echo_server.echo.routers._engine_auth_helpers",
             routers_dir / "_engine_auth_helpers.py",
         )
         assert h_spec and h_spec.loader
@@ -603,7 +603,7 @@ def _load_llm_auth_module_for_quotas():
         stubs[h_spec.name] = helpers_mod
 
         spec = importlib.util.spec_from_file_location(
-            "open_webui.echo.routers.llm_auth_quotas_test",
+            "echo_server.echo.routers.llm_auth_quotas_test",
             routers_dir / "llm_auth.py",
         )
         assert spec and spec.loader

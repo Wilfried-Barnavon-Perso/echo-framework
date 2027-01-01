@@ -77,20 +77,20 @@ def _load_isolated_module(mod_name: str, file_path: Path, stubs: dict[str, types
 
 def _make_owui_common_stubs(user_obj: Any = None) -> dict[str, types.ModuleType]:
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
+    echo_pkg = types.ModuleType("echo_server.echo")
     models_pkg = types.ModuleType("open_webui.models")
     utils_pkg = types.ModuleType("open_webui.utils")
 
-    http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+    http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
     http_utils_mod.get_echo_verified_user = lambda: user_obj
     http_utils_mod.resolve_api_lang = lambda *_a, **_kw: "fr"
     http_utils_mod.authenticate_echo_websocket = AsyncMock(return_value=None)
     http_utils_mod.resolve_authorized_chat_owner = AsyncMock(return_value=("u1", "u1", None))
 
-    runtime_mod = types.ModuleType("open_webui.echo.runtime")
+    runtime_mod = types.ModuleType("echo_server.echo.runtime")
     runtime_mod.ensure_echo_sys_path = lambda: None
 
-    identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+    identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
     identity_mod.ensure_user_identity_db = lambda uid, *_a, **_kw: echo_db_schema.ensure_db(
         echo_paths.get_echo_identity_db_path(uid), echo_db_schema.DB_KIND_IDENTITY
     )
@@ -99,30 +99,30 @@ def _make_owui_common_stubs(user_obj: Any = None) -> dict[str, types.ModuleType]
     chats_mod.Chats = MagicMock()
     chats_mod.is_channel_chat = lambda *_a, **_kw: False
 
-    auth_mod = types.ModuleType("open_webui.utils.auth")
+    auth_mod = types.ModuleType("echo_server.auth")
     auth_mod.get_verified_user = lambda: user_obj
 
-    routers_pkg = types.ModuleType("open_webui.echo.routers")
-    routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
+    routers_pkg = types.ModuleType("echo_server.echo.routers")
+    routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
 
     stubs = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils_mod,
-        "open_webui.echo.runtime": runtime_mod,
-        "open_webui.echo.identity_bridge": identity_mod,
-        "open_webui.echo.routers": routers_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils_mod,
+        "echo_server.echo.runtime": runtime_mod,
+        "echo_server.echo.identity_bridge": identity_mod,
+        "echo_server.echo.routers": routers_pkg,
         "open_webui.models": models_pkg,
         "open_webui.models.chats": chats_mod,
         "open_webui.utils": utils_pkg,
-        "open_webui.utils.auth": auth_mod,
+        "echo_server.auth": auth_mod,
     }
     helpers_mod = _load_isolated_module(
-        "open_webui.echo.routers._engine_auth_helpers",
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "_engine_auth_helpers.py",
+        "echo_server.echo.routers._engine_auth_helpers",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "_engine_auth_helpers.py",
         stubs,
     )
-    stubs["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+    stubs["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
     return stubs
 
 
@@ -234,7 +234,7 @@ class TestLot5BackendRoutersAndManagers(unittest.IsolatedAsyncioTestCase):
         """2. models_admin.py : 403 non-admin, GET moteurs découverts + 8 MODEL_*, PUT validé et rejets 400."""
         mod = _load_isolated_module(
             "test_lot5_models_admin",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "models_admin.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "models_admin.py",
             _make_owui_common_stubs(),
         )
         non_admin = SimpleNamespace(id="u_std", role="user")
@@ -293,7 +293,7 @@ class TestLot5BackendRoutersAndManagers(unittest.IsolatedAsyncioTestCase):
         """3. llm_auth.py : GET /status, PUT/DELETE credentials, rejet 400 edgetts, PUT /bindings, DELETE /reset."""
         mod = _load_isolated_module(
             "test_lot5_llm_auth",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "llm_auth.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "llm_auth.py",
             _make_owui_common_stubs(),
         )
         user = SimpleNamespace(id="u_auth_1", email="u@test.local", name="Tester")
@@ -378,15 +378,15 @@ class TestLot5BackendRoutersAndManagers(unittest.IsolatedAsyncioTestCase):
 
         # Bascule vers gemini-codeassist avec email pour vérifier masquage non-owner dans wm.py
         stubs = _make_owui_common_stubs(user_obj=SimpleNamespace(id="u_guest", role="user"))
-        stubs["open_webui.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
+        stubs["echo_server.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
             return_value=(uid, uid, None)
         )
-        storage_stub = types.ModuleType("open_webui.echo.storage")
+        storage_stub = types.ModuleType("echo_server.echo.storage")
         storage_stub.EchoStorageProvider = MagicMock()
-        stubs["open_webui.echo.storage"] = storage_stub
+        stubs["echo_server.echo.storage"] = storage_stub
         wm_mod = _load_isolated_module(
             "test_lot5_wm_router",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "wm.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "wm.py",
             stubs,
         )
 
@@ -404,16 +404,16 @@ class TestLot5BackendRoutersAndManagers(unittest.IsolatedAsyncioTestCase):
     async def test_5_codex_ai_edit_routes_via_dispatch_tool_cascade(self) -> None:
         """5. codex.py ai-edit route via engines.dispatch_tool_cascade."""
         stubs = _make_owui_common_stubs(user_obj=SimpleNamespace(id="u_codex", role="user"))
-        stubs["open_webui.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
+        stubs["echo_server.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
             return_value=("u_codex", "u_codex", SimpleNamespace(id="c_codex_1", user_id="u_codex"))
         )
-        storage_stub = types.ModuleType("open_webui.echo.storage")
+        storage_stub = types.ModuleType("echo_server.echo.storage")
         storage_stub.EchoStorageProvider = MagicMock()
-        stubs["open_webui.echo.storage"] = storage_stub
+        stubs["echo_server.echo.storage"] = storage_stub
 
         codex_mod = _load_isolated_module(
             "test_lot5_codex_router",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "codex.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "codex.py",
             stubs,
         )
         payload = codex_mod.AiEditPayload(
@@ -657,23 +657,23 @@ class TestLot3PantheonV2Routers(unittest.IsolatedAsyncioTestCase):
 
     def _load_auth_routers(self) -> tuple[types.ModuleType, types.ModuleType]:
         stubs = _make_owui_common_stubs()
-        routers_pkg = types.ModuleType("open_webui.echo.routers")
-        routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
-        stubs["open_webui.echo.routers"] = routers_pkg
+        routers_pkg = types.ModuleType("echo_server.echo.routers")
+        routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
+        stubs["echo_server.echo.routers"] = routers_pkg
         helpers_mod = _load_isolated_module(
-            "open_webui.echo.routers._engine_auth_helpers",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "_engine_auth_helpers.py",
+            "echo_server.echo.routers._engine_auth_helpers",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "_engine_auth_helpers.py",
             stubs,
         )
-        stubs["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+        stubs["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
         admin_mod = _load_isolated_module(
             "test_lot3_models_admin",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "models_admin.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "models_admin.py",
             stubs,
         )
         llm_mod = _load_isolated_module(
             "test_lot3_llm_auth",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "llm_auth.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "llm_auth.py",
             stubs,
         )
         return admin_mod, llm_mod
@@ -1035,12 +1035,12 @@ class TestLot3PantheonV2Routers(unittest.IsolatedAsyncioTestCase):
     async def test_4_chat_actions_compact_uses_dynamic_max_context(self) -> None:
         """7. chat_actions.post_compact_chat calcule current_pct sur resolve_max_context_tokens()."""
         stubs = _make_owui_common_stubs(user_obj=SimpleNamespace(id="u1", role="user"))
-        stubs["open_webui.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
+        stubs["echo_server.echo.http_utils"].resolve_authorized_chat_owner = AsyncMock(
             return_value=("u1", "u1", SimpleNamespace(id="c_dyn_1", meta={}))
         )
-        cw_mod = types.ModuleType("open_webui.echo.chat_windowing")
+        cw_mod = types.ModuleType("echo_server.echo.chat_windowing")
         cw_mod.extract_older_window_slice = lambda *_a, **_kw: {}
-        stubs["open_webui.echo.chat_windowing"] = cw_mod
+        stubs["echo_server.echo.chat_windowing"] = cw_mod
 
         internal_pkg = types.ModuleType("open_webui.internal")
         db_mod = types.ModuleType("open_webui.internal.db")
@@ -1062,7 +1062,7 @@ class TestLot3PantheonV2Routers(unittest.IsolatedAsyncioTestCase):
 
         ca_mod = _load_isolated_module(
             "test_lot3_chat_actions",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "chat_actions.py",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "chat_actions.py",
             stubs,
         )
         with patch.object(ca_mod, "wait_for_chat_clone", AsyncMock()), patch.object(
@@ -1088,7 +1088,7 @@ class TestLot3PantheonV2Routers(unittest.IsolatedAsyncioTestCase):
     def test_5_build_engine_status_list_sorted_alphabetically(self) -> None:
         """Tri alphabétique (label.lower(), engine_id) dans build_engine_status_list (filter_enabled True/False)."""
         stubs = _make_owui_common_stubs()
-        helpers_mod = stubs["open_webui.echo.routers._engine_auth_helpers"]
+        helpers_mod = stubs["echo_server.echo.routers._engine_auth_helpers"]
 
         def _make_fake_spec(engine_id: str, label: str):
             return SimpleNamespace(
@@ -1184,7 +1184,7 @@ class TestLot3PantheonV2Routers(unittest.IsolatedAsyncioTestCase):
     def test_7_aggregate_pkce_flow_picks_most_recent_finished_at(self) -> None:
         """aggregate_pkce_flow choisit le flux terminé le plus récent, ou actif prioritairement."""
         stubs = _make_owui_common_stubs()
-        helpers_mod = stubs["open_webui.echo.routers._engine_auth_helpers"]
+        helpers_mod = stubs["echo_server.echo.routers._engine_auth_helpers"]
 
         ca_flow = {
             "engine_id": "gemini-codeassist",

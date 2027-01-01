@@ -1,65 +1,33 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
-	import { onMount, onDestroy } from 'svelte';
-
 	import { page } from '$app/stores';
-	import { user, config } from '$lib/stores';
-	import { getAutomationById, type AutomationResponse } from '$lib/apis/automations';
-
+	import { config, user } from '$lib/stores';
 	import AutomationEditor from '$lib/components/automations/AutomationEditor.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
 
-	let automation: AutomationResponse | null = null;
-	let loaded = false;
-	let ready = false;
-	let loadingId = '';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	$: automationId = $page.params.id ?? '';
-	$: if (ready && automationId !== loadingId) {
-		loadingId = automationId;
-		void loadAutomation(automationId);
-	}
+	const automationId = $derived($page.params.id ?? '');
+	const ready = $derived($config !== undefined && $user !== undefined);
+	const allowed = $derived(
+		Boolean($config?.features?.enable_automations) &&
+			($user?.role === 'admin' || Boolean($user?.permissions?.features?.automations))
+	);
 
-	onMount(async () => {
-		if (
-			!($config?.features as any)?.enable_automations ||
-			($user?.role !== 'admin' && !($user?.permissions?.features?.automations ?? false))
-		) {
-			goto('/');
-			return;
+	$effect(() => {
+		if (ready && !allowed) {
+			void goto('/', { replaceState: true });
 		}
-
-		ready = true;
 	});
-	onDestroy(() => {
-		ready = false;
-	});
-	async function loadAutomation(id: string) {
-		loaded = false;
-		if (id) {
-			const res = await getAutomationById(localStorage.token, id).catch((error) => {
-				if (ready && loadingId === id) toast.error(`${error}`);
-				return null;
-			});
-			if (!ready || loadingId !== id) return;
-
-			if (res) {
-				automation = res;
-				loaded = true;
-			} else {
-				goto('/automations');
-			}
-		} else {
-			goto('/automations');
-		}
-	}
 </script>
 
-{#if loaded && automation}
-	{#key automation.id}<AutomationEditor {automation} />{/key}
-{:else}
-	<div class="flex h-full w-full items-center justify-center">
-		<Spinner className="size-5" />
-	</div>
+{#if !ready}
+	<p class="p-8 text-center text-xs text-gray-500">{$i18n.t('echo.common.loading')}</p>
+{:else if allowed && automationId}
+	{#key automationId}
+		<AutomationEditor {automationId} />
+	{/key}
 {/if}

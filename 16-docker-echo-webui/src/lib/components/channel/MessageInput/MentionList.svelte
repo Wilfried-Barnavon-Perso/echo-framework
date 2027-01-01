@@ -1,327 +1,107 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-  import ProfileImage from "$lib/components/chat/Messages/ProfileImage.svelte";
-  import { getAbortSignal, getContext, onMount } from "svelte";
-  const i18n = getContext("i18n");
+	import i18n from '$lib/i18n';
+	import {
+		getChannelMentionCandidates,
+		mentionAttributes,
+		normalizeMentionText,
+		type ChannelMentionCandidateOptions,
+		type MentionItem
+	} from '$lib/utils/channelMentions';
 
-  import {
-    buildChannelMentionUsers,
-    mentionAttributes,
-    normalizeMentionText,
-  } from "$lib/utils/channelMentions";
-  import { models, user } from "$lib/stores";
-  import { echoActiveChannelStates } from "$lib/stores/echo";
-  import Tooltip from "$lib/components/common/Tooltip.svelte";
-  import DropdownMenu from "$lib/components/common/DropdownMenu.svelte";
-  import Grid from "$lib/components/icons/Grid.svelte";
-  import Hashtag from "$lib/components/icons/Hashtag.svelte";
-  import Lock from "$lib/components/icons/Lock.svelte";
-  import { WEBUI_API_BASE_URL } from "$lib/constants";
-  import { searchUsers } from "$lib/apis/users";
+	let {
+		token = '',
+		channelId = '',
+		active = false,
+		query = '',
+		options = { users: false, models: [], channels: [] },
+		onSelect
+	}: {
+		token?: string;
+		channelId?: string;
+		active?: boolean;
+		query?: string;
+		options?: ChannelMentionCandidateOptions;
+		onSelect: (item: MentionItem & { attrs: ReturnType<typeof mentionAttributes> }) => void;
+	} = $props();
 
-  export let query = "";
+	let candidates = $state<MentionItem[]>([]);
+	let selectedIndex = $state(0);
 
-  export let command: (payload: { id: string; label: string }) => void;
-  export let selectedIndex = 0;
+	$effect(() => {
+		if (!active || !channelId) {
+			candidates = [];
+			return;
+		}
+		let cancelled = false;
+		const trimmed = query.trim();
+		void getChannelMentionCandidates(token, channelId, trimmed ? [trimmed] : [], options)
+			.then((items) => {
+				if (cancelled) return;
+				const needle = normalizeMentionText(trimmed);
+				candidates = needle
+					? items.filter(
+							(item) =>
+								normalizeMentionText(item.label).includes(needle) ||
+								normalizeMentionText(item.id).includes(needle)
+						)
+					: items;
+				selectedIndex = 0;
+			})
+			.catch(() => {
+				if (!cancelled) candidates = [];
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
-  export let label = "";
-  export let triggerChar = "@";
-
-  export let modelSuggestions = false;
-  export let userSuggestions = false;
-  export let channelSuggestions = false;
-  export let channelId: string | null = null;
-  export let getChannelId: (() => string | null) | null = null;
-  export let loadUsers:
-    | ((
-        query: string,
-        signal: AbortSignal,
-      ) => Promise<{ id: string; name: string }[]>)
-    | null = null;
-
-  let _models: any[] = [];
-  let _users: any[] = [];
-  let _channels: any[] = [];
-  let _apps: {
-    type: string;
-    id: string;
-    label: string;
-    profile_image_url?: string | null;
-  }[] = [];
-
-  type UserSuggestion = { id: string; name: string };
-
-  $: effectiveChannelId = (getChannelId ? getChannelId() : channelId) || null;
-  $: activeChannelState = effectiveChannelId
-    ? ($echoActiveChannelStates?.[effectiveChannelId] ?? null)
-    : null;
-
-  $: filteredItems = [..._models, ..._users, ..._channels, ..._apps].filter(
-    (u) =>
-      activeChannelState
-        ? normalizeMentionText(u.label).includes(normalizeMentionText(query))
-        : u.label.toLowerCase().includes(query.toLowerCase()) ||
-          u.id.toLowerCase().includes(query.toLowerCase()),
-  );
-  $: if (selectedIndex >= filteredItems.length) {
-    selectedIndex = Math.max(0, filteredItems.length - 1);
-  }
-
-  const toUserItems = (users: UserSuggestion[]) =>
-    [...users]
-      .map((u) => ({ type: "user", id: u.id, label: u.name }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-
-  const getUserList = async (requestQuery: string) => {
-    const signal = getAbortSignal();
-    if (loadUsers) {
-      const users = await loadUsers(requestQuery, signal).catch(() => []);
-      if (!signal.aborted) _users = toUserItems(users);
-      return;
-    }
-    const searchResults = await searchUsers(
-      localStorage.token,
-      requestQuery,
-      undefined,
-      undefined,
-      1,
-      signal,
-    ).catch((error) => {
-      if (signal.aborted) return null;
-      console.error("Error searching users:", error);
-      return null;
-    });
-
-    if (signal.aborted) return;
-
-    const searchedUsers = (searchResults?.users ?? []) as UserSuggestion[];
-    _users = toUserItems(searchedUsers);
-  };
-
-  $: if (userSuggestions && activeChannelState && !loadUsers) {
-    _users = buildChannelMentionUsers(
-      activeChannelState.members,
-      $user?.id ?? null,
-    );
-  }
-
-  $: if (
-    query !== null &&
-    userSuggestions &&
-    (loadUsers || !activeChannelState)
-  ) {
-    void getUserList(query);
-  }
-
-  $: if (!channelSuggestions && modelSuggestions) {
-    _models = activeChannelState
-      ? [
-          {
-            type: "model",
-            id: "echo_orchestrator",
-            label: "Écho #0",
-            data: { name: "Écho #0" },
-          },
-        ]
-      : [
-          ...$models
-            .filter((m) => !m?.direct)
-            .map((m) => ({ type: "model", id: m.id, label: m.name, data: m })),
-        ];
-  }
-
-  const select = (index: number) => {
-    const item = filteredItems[index];
-    if (!item) return;
-
-    command(mentionAttributes(item));
-  };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key))
-      return false;
-
-    if (event.key === "ArrowUp") {
-      selectedIndex = Math.max(0, selectedIndex - 1);
-      const item = document.querySelector(`[data-selected="true"]`);
-      item?.scrollIntoView({
-        block: "center",
-        inline: "nearest",
-        behavior: "instant",
-      });
-      return true;
-    }
-    if (event.key === "ArrowDown") {
-      selectedIndex = Math.min(selectedIndex + 1, filteredItems.length - 1);
-      const item = document.querySelector(`[data-selected="true"]`);
-      item?.scrollIntoView({
-        block: "center",
-        inline: "nearest",
-        behavior: "instant",
-      });
-      return true;
-    }
-    if (event.key === "Enter" || event.key === "Tab") {
-      select(selectedIndex);
-
-      if (event.key === "Enter") {
-        event.preventDefault();
-      }
-      return true;
-    }
-    if (event.key === "Escape") {
-      // tell tiptap we handled it (it will close)
-      return true;
-    }
-    return false;
-  };
-
-  // This method will be called from the suggestion renderer
-  // @ts-ignore
-  export function _onKeyDown(event: KeyboardEvent) {
-    return onKeyDown(event);
-  }
-
-  onMount(() => {
-    const keydownListener = (e: KeyboardEvent) => {
-      // required to prevent the default enter behavior
-      if (e.key === "Enter") {
-        e.preventDefault();
-        select(selectedIndex);
-      }
-    };
-
-    window.addEventListener("keydown", keydownListener);
-
-    return () => {
-      window.removeEventListener("keydown", keydownListener);
-    };
-  });
-
-  const hasPublicReadGrant = (grants: any) =>
-    Array.isArray(grants) &&
-    grants.some(
-      (grant) =>
-        grant?.principal_type === "user" &&
-        grant?.principal_id === "*" &&
-        grant?.permission === "read",
-    );
-
-  const isPublicChannel = (channel: any): boolean => {
-    if (channel?.type === "group") {
-      if (typeof channel?.is_private === "boolean") {
-        return !channel.is_private;
-      }
-      return hasPublicReadGrant(channel?.access_grants);
-    }
-    return hasPublicReadGrant(channel?.access_grants);
-  };
+	export function handleKeydown(event: KeyboardEvent): boolean {
+		if (!active || candidates.length === 0) return false;
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex + 1) % candidates.length;
+			return true;
+		}
+		if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex - 1 + candidates.length) % candidates.length;
+			return true;
+		}
+		if (event.key === 'Enter' || event.key === 'Tab') {
+			event.preventDefault();
+			const item = candidates[selectedIndex];
+			if (item) {
+				onSelect({ ...item, attrs: mentionAttributes(item) });
+				return true;
+			}
+		}
+		return false;
+	}
 </script>
 
-{#if filteredItems.length}
-  <div class="mention-list" id="suggestions-container">
-    <DropdownMenu
-      className="w-72 max-w-[calc(100vw-1rem)] overflow-x-hidden font-sans text-xs"
-    >
-      <div class="overflow-y-auto overflow-x-hidden scrollbar-thin max-h-60">
-        {#each filteredItems as item, i}
-          {#if i === 0 || item?.type !== filteredItems[i - 1]?.type}
-            <div
-              class="app-muted mb-0.5 px-2 pt-1 pb-0.5 text-[0.625rem] leading-none"
-            >
-              {#if item?.type === "user"}
-                {$i18n.t("Users")}
-              {:else if item?.type === "model"}
-                {$i18n.t("Models")}
-              {:else if item?.type === "app"}
-                {$i18n.t("Apps")}
-              {:else if item?.type === "channel"}
-                {$i18n.t("Channels")}
-              {/if}
-            </div>
-          {/if}
-
-          <Tooltip content={item?.id} placement="top-start">
-            <button
-              type="button"
-              on:click={() => select(i)}
-              on:mousemove={() => {
-                selectedIndex = i;
-              }}
-              class="flex h-6 w-full items-center gap-2 rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {i ===
-              selectedIndex
-                ? 'app-interactive-active selected-command-option-button'
-                : ''}"
-              data-selected={i === selectedIndex}
-            >
-              {#if item.type === "channel"}
-                <div
-                  class="app-icon-muted flex w-4 shrink-0 items-center justify-center"
-                >
-                  {#if isPublicChannel(item?.data)}
-                    <Hashtag className="size-3.5" strokeWidth="1.6" />
-                  {:else}
-                    <Lock className="size-3.5" strokeWidth="1.6" />
-                  {/if}
-                </div>
-              {:else if item.type === "app"}
-                {#if item.profile_image_url}
-                  <ProfileImage
-                    src={item.profile_image_url}
-                    allowExternal
-                    className="size-4 shrink-0 rounded-sm!"
-                  />
-                {:else}
-                  <div
-                    class="app-icon-muted flex w-4 shrink-0 items-center justify-center"
-                  >
-                    <Grid className="size-3.5" />
-                  </div>
-                {/if}
-              {:else if item.type === "model"}
-                <img
-                  src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${item.id}&lang=${$i18n.language}`}
-                  alt={item?.data?.name ?? item.id}
-                  class="size-4 shrink-0 rounded-full object-cover"
-                  on:error={(e) => {
-                    // LICENSE covers this Open WebUI fallback logo.
-                    // Do not alter, remove, obscure, or replace it except as LICENSE permits:
-                    // https://docs.openwebui.com/license.
-                    e.currentTarget.src = "/favicon.png";
-                  }}
-                />
-              {:else if item.type === "user"}
-                <img
-                  src={`${WEBUI_API_BASE_URL}/users/${item.id}/profile/image`}
-                  alt={item?.label ?? item.id}
-                  class="size-4 shrink-0 rounded-full object-cover"
-                  on:error={(e) => {
-                    // LICENSE covers this Open WebUI fallback logo.
-                    // Do not alter, remove, obscure, or replace it except as LICENSE permits:
-                    // https://docs.openwebui.com/license.
-                    e.currentTarget.src = "/favicon.png";
-                  }}
-                />
-              {/if}
-
-              <div class="min-w-0 flex-1 truncate">
-                {item.label}
-              </div>
-
-              <div class="app-muted max-w-24 shrink-0 truncate text-[0.625rem]">
-                {#if item.type === "user"}
-                  {$i18n.t("User")}
-                {:else if item.type === "model"}
-                  {$i18n.t("Model")}
-                {:else if item.type === "app"}
-                  {$i18n.t("App")}
-                {:else if item.type === "channel"}
-                  {$i18n.t("Channel")}
-                {/if}
-              </div>
-            </button>
-          </Tooltip>
-        {/each}
-      </div>
-    </DropdownMenu>
-  </div>
+{#if active && channelId && candidates.length > 0}
+	<div
+		role="listbox"
+		aria-label={$i18n.t('echo.channels.mentions', { defaultValue: 'Mentions' })}
+		class="z-50 max-h-56 w-64 overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-lg dark:border-gray-700 dark:bg-gray-900"
+	>
+		{#each candidates as item, idx (`${item.type}:${item.id}`)}
+			<button
+				type="button"
+				role="option"
+				aria-selected={idx === selectedIndex}
+				data-selected={idx === selectedIndex}
+				onclick={() => onSelect({ ...item, attrs: mentionAttributes(item) })}
+				class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition {idx === selectedIndex
+					? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100'
+					: 'text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-800/60'}"
+			>
+				<span class="truncate font-medium">
+					{item.type === 'channel' ? '#' : '@'}{item.label}
+				</span>
+				<span class="shrink-0 text-[10px] uppercase text-gray-400">{item.type}</span>
+			</button>
+		{/each}
+	</div>
 {/if}

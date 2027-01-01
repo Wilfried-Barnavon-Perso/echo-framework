@@ -1,374 +1,300 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
-	import { createEventDispatcher, getContext } from 'svelte';
-	import { settings } from '$lib/stores';
-	import type { CalendarEventModel, CalendarModel } from '$lib/apis/calendar';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import { goto } from '$app/navigation';
+	import { toast } from 'svelte-sonner';
+	import {
+		SCHEDULED_TASKS_CALENDAR_ID,
+		deleteCalendar,
+		getCalendarEvents,
+		getCalendars,
+		type CalendarEventModel,
+		type CalendarModel
+	} from '$lib/apis/calendar';
+	import { dateFromNs, nsFromDate } from '$lib/utils/schedule';
+	import ConfirmDialog from '$lib/components/chat/ConfirmDialog.svelte';
+	import Icon from '$lib/components/icons/Icon.svelte';
+	import CalendarSidebar from './CalendarSidebar.svelte';
 	import CalendarEventChip from './CalendarEventChip.svelte';
+	import CalendarEventModal from './CalendarEventModal.svelte';
+	import CreateCalendarModal from './CreateCalendarModal.svelte';
 
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-	const dispatch = createEventDispatcher();
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
+	type ViewMode = 'month' | 'week' | 'day';
 
-	export let events: CalendarEventModel[] = [];
-	export let calendars: CalendarModel[] = [];
-	export let visibleCalendarIds: Set<string> = new Set();
-	export let view: 'month' | 'week' | 'day' = 'month';
-	export let currentDate: Date = new Date();
-	export let onNavigate: () => void = () => {};
+	let calendars = $state<CalendarModel[]>([]);
+	let hiddenIds = $state<string[]>([]);
+	let events = $state<CalendarEventModel[]>([]);
+	let viewMode = $state<ViewMode>('month');
+	let cursor = $state(new Date());
+	let loading = $state(true);
 
-	const NS = 1_000_000;
-	$: DAY_NAMES = [
-		$i18n.t('Sun'),
-		$i18n.t('Mon'),
-		$i18n.t('Tue'),
-		$i18n.t('Wed'),
-		$i18n.t('Thu'),
-		$i18n.t('Fri'),
-		$i18n.t('Sat')
-	];
+	let showEventModal = $state(false);
+	let editingEvent = $state<CalendarEventModel | null>(null);
+	let newEventDate = $state<Date | null>(null);
+	let showCalendarModal = $state(false);
+	let editingCalendar = $state<CalendarModel | null>(null);
+	let deleteCalTarget = $state<CalendarModel | null>(null);
+	let showDeleteCalConfirm = $state(false);
 
-	$: calColorMap = calendars.reduce(
-		(acc, c) => ({ ...acc, [c.id]: c.color }),
-		{} as Record<string, string | null>
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+
+	const sameDay = (a: Date, b: Date) =>
+		a.getFullYear() === b.getFullYear() &&
+		a.getMonth() === b.getMonth() &&
+		a.getDate() === b.getDate();
+
+	const startOfWeekMonday = (date: Date) => {
+		const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+		const offset = (d.getDay() + 6) % 7;
+		d.setDate(d.getDate() - offset);
+		return d;
+	};
+
+	const visibleDays = $derived.by(() => {
+		if (viewMode === 'day') {
+			return [new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate())];
+		}
+		if (viewMode === 'week') {
+			const start = startOfWeekMonday(cursor);
+			return Array.from({ length: 7 }, (_, i) => {
+				const d = new Date(start);
+				d.setDate(start.getDate() + i);
+				return d;
+			});
+		}
+		const firstOfMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+		const gridStart = startOfWeekMonday(firstOfMonth);
+		return Array.from({ length: 42 }, (_, i) => {
+			const d = new Date(gridStart);
+			d.setDate(gridStart.getDate() + i);
+			return d;
+		});
+	});
+
+	const colorByCalendar = $derived(
+		Object.fromEntries(calendars.map((c) => [c.id, c.color || (c.id === SCHEDULED_TASKS_CALENDAR_ID ? '#8b5cf6' : '#3b82f6')]))
 	);
-	$: filteredEvents = events.filter((e) => visibleCalendarIds.has(e.calendar_id));
 
-	// Pre-group events by day key so the template reactively updates when events change
-	$: eventsByDay = (() => {
-		const map: Record<string, CalendarEventModel[]> = {};
-		for (const e of filteredEvents) {
-			const startMs = e.start_at / NS;
-			const endMs = Math.max(startMs, (e.end_at || e.start_at) / NS - 1);
-			// Get local midnight for event start/end
-			const startDate = new Date(startMs);
-			const endDate = new Date(endMs);
-			const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
-			const last = Math.max(
-				d.getTime(),
-				new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate()).getTime()
-			);
-			while (d.getTime() <= last) {
-				const key = d.getTime().toString();
-				(map[key] ??= []).push(e);
-				d.setDate(d.getDate() + 1);
+	const loadEvents = async () => {
+		const days = visibleDays;
+		if (days.length === 0) return;
+		const start = new Date(days[0]);
+		start.setHours(0, 0, 0, 0);
+		const end = new Date(days[days.length - 1]);
+		end.setDate(end.getDate() + 1);
+		end.setHours(0, 0, 0, 0);
+		loading = true;
+		try {
+			events = await getCalendarEvents(getToken(), String(nsFromDate(start)), String(nsFromDate(end)));
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		} finally {
+			loading = false;
+		}
+	};
+
+	const loadCalendarsAndEvents = async () => {
+		try {
+			calendars = await getCalendars(getToken());
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		}
+		await loadEvents();
+	};
+
+	const eventsForDay = (day: Date) =>
+		events.filter(
+			(ev) => !hiddenIds.includes(ev.calendar_id) && sameDay(dateFromNs(ev.start_at), day)
+		);
+
+	const shiftCursor = (dir: number) => {
+		const next = new Date(cursor);
+		if (viewMode === 'month') next.setMonth(next.getMonth() + dir);
+		else if (viewMode === 'week') next.setDate(next.getDate() + dir * 7);
+		else next.setDate(next.getDate() + dir);
+		cursor = next;
+		void loadEvents();
+	};
+
+	const handleEventClick = (ev: CalendarEventModel) => {
+		if (ev.calendar_id === SCHEDULED_TASKS_CALENDAR_ID) {
+			const chatId = ev.meta?.chat_id;
+			const autoId = ev.meta?.automation_id;
+			const runId = ev.meta?.run_id;
+			if (typeof chatId === 'string' && chatId) {
+				void goto(`/c/${encodeURIComponent(chatId)}`);
+			} else if (typeof autoId === 'string' && autoId) {
+				const qs = typeof runId === 'string' && runId ? `?run=${encodeURIComponent(runId)}` : '';
+				void goto(`/automations/${encodeURIComponent(autoId)}${qs}`);
 			}
+			return;
 		}
-		return map;
-	})();
+		editingEvent = ev;
+		newEventDate = null;
+		showEventModal = true;
+	};
 
-	$: monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-	$: calendarStart = (() => {
-		const d = new Date(monthStart);
-		d.setDate(d.getDate() - d.getDay());
-		return d;
-	})();
+	const openCreateEvent = (day: Date) => {
+		editingEvent = null;
+		newEventDate = day;
+		showEventModal = true;
+	};
 
-	$: monthDays = (() => {
-		const days: Date[] = [];
-		const d = new Date(calendarStart);
-		for (let i = 0; i < 42; i++) {
-			days.push(new Date(d));
-			d.setDate(d.getDate() + 1);
+	const confirmDeleteCalendar = async () => {
+		if (!deleteCalTarget) return;
+		try {
+			await deleteCalendar(getToken(), deleteCalTarget.id);
+			deleteCalTarget = null;
+			await loadCalendarsAndEvents();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
 		}
-		return days;
-	})();
+	};
 
-	$: weekStart = (() => {
-		const d = new Date(currentDate);
-		d.setDate(d.getDate() - d.getDay());
-		d.setHours(0, 0, 0, 0);
-		return d;
-	})();
-
-	$: weekDays = (() => {
-		const days: Date[] = [];
-		const d = new Date(weekStart);
-		for (let i = 0; i < 7; i++) {
-			days.push(new Date(d));
-			d.setDate(d.getDate() + 1);
-		}
-		return days;
-	})();
-
-	$: hours = Array.from({ length: 24 }, (_, i) => i);
-
-	function isToday(d: Date): boolean {
-		return d.toDateString() === new Date().toDateString();
-	}
-
-	function isCurrentMonth(d: Date): boolean {
-		return d.getMonth() === currentDate.getMonth();
-	}
-
-	function getEventsForDay(day: Date): CalendarEventModel[] {
-		const dayStartMs = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
-		const dayEndMs = dayStartMs + 86_400_000;
-		return filteredEvents.filter((e) => {
-			const startMs = e.start_at / NS;
-			const endMs = Math.max(startMs, (e.end_at || e.start_at) / NS);
-			return startMs < dayEndMs && endMs >= dayStartMs;
-		});
-	}
-
-	function getEventsForHour(
-		day: Date,
-		hour: number,
-		eventsList: CalendarEventModel[] = filteredEvents
-	): CalendarEventModel[] {
-		const hourStartMs = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour).getTime();
-		const hourEndMs = hourStartMs + 3_600_000;
-		return eventsList.filter((e) => {
-			const startMs = e.start_at / NS;
-			return startMs >= hourStartMs && startMs < hourEndMs;
-		});
-	}
-
-	function formatHour(h: number): string {
-		return new Date(2000, 0, 1, h).toLocaleTimeString($i18n.language, { hour: 'numeric' });
-	}
-
-	function formatDay(d: Date): string {
-		return d.toLocaleDateString($i18n.language, {
-			weekday: 'long',
+	const headerTitle = $derived(
+		cursor.toLocaleDateString(undefined, {
+			month: 'long',
 			year: 'numeric',
-			month: 'long',
-			day: 'numeric'
-		});
-	}
+			...(viewMode === 'day' ? { day: 'numeric' } : {})
+		})
+	);
 
-	function formatDayHour(d: Date, h: number): string {
-		return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h).toLocaleString($i18n.language, {
-			weekday: 'long',
-			month: 'long',
-			day: 'numeric',
-			hour: 'numeric'
-		});
-	}
+	const today = new Date();
 
-	function handleDayClick(day: Date) {
-		currentDate = day;
-		onNavigate();
-		const ms = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9).getTime();
-		dispatch('createEvent', { start_at: ms * NS });
-	}
-
-	function goToDayView(day: Date) {
-		currentDate = day;
-		view = 'day';
-		onNavigate();
-	}
-
-	function handleHourClick(day: Date, hour: number) {
-		currentDate = day;
-		const ms = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour).getTime();
-		dispatch('createEvent', { start_at: ms * NS });
-	}
-
-	function handleEventClick(event: CalendarEventModel) {
-		dispatch('eventClick', event);
-	}
+	onMount(() => {
+		void loadCalendarsAndEvents();
+	});
 </script>
 
-<div class="flex flex-col h-full w-full min-h-0 min-w-0">
-	<!-- Month View -->
-	{#if view === 'month'}
-		<div class="flex-1 flex flex-col min-h-0 px-3 pb-3">
-			<div class="grid grid-cols-7">
-				{#each DAY_NAMES as day}
-					<div class="px-2 py-1.5 text-xs text-gray-400 dark:text-gray-500 text-left truncate">
-						{day}
-					</div>
+<div class="mx-auto flex h-full w-full max-w-7xl flex-col gap-4 p-4">
+	<header class="flex flex-wrap items-center justify-between gap-2">
+		<div class="flex items-center gap-2">
+			<h1 class="text-base font-semibold capitalize text-gray-900 dark:text-gray-100">
+				{headerTitle}
+			</h1>
+			<div class="flex items-center rounded-lg border border-gray-200 dark:border-gray-700">
+				<button type="button" onclick={() => shiftCursor(-1)} class="px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-800">‹</button>
+				<button
+					type="button"
+					onclick={() => {
+						cursor = new Date();
+						void loadEvents();
+					}}
+					class="border-x border-gray-200 px-2.5 py-1 text-xs hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-gray-800"
+				>
+					{$i18n.t('echo.calendar.today', { defaultValue: 'Today' })}
+				</button>
+				<button type="button" onclick={() => shiftCursor(1)} class="px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-800">›</button>
+			</div>
+		</div>
+
+		<div class="flex items-center gap-2">
+			<div class="flex rounded-lg border border-gray-200 p-0.5 text-xs dark:border-gray-700">
+				{#each ['month', 'week', 'day'] as mode (mode)}
+					<button
+						type="button"
+						onclick={() => {
+							viewMode = mode as ViewMode;
+							void loadEvents();
+						}}
+						class="rounded-md px-2.5 py-1 capitalize {viewMode === mode
+							? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+							: 'text-gray-600 dark:text-gray-300'}"
+					>
+						{$i18n.t(`echo.calendar.view_${mode}`, { defaultValue: mode })}
+					</button>
 				{/each}
 			</div>
-
-			<div
-				class="flex-1 grid grid-cols-7 auto-rows-fr min-h-0 rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-100/30 dark:border-gray-850/30"
+			<button
+				type="button"
+				onclick={() => openCreateEvent(cursor)}
+				class="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black dark:bg-gray-100 dark:text-gray-900"
 			>
-				{#each monthDays as day, i}
-					{@const dayKey = new Date(day.getFullYear(), day.getMonth(), day.getDate())
-						.getTime()
-						.toString()}
-					{@const dayEvents = eventsByDay[dayKey] || []}
-					{@const col = i % 7}
-					{@const row = Math.floor(i / 7)}
-					<div
-						class="relative p-1 min-h-0 text-left overflow-hidden transition cursor-pointer flex flex-col
-							{isCurrentMonth(day) ? '' : ($settings?.highContrastMode ?? false) ? 'opacity-80' : 'opacity-40'}
-							hover:bg-gray-50/80 dark:hover:bg-gray-850/30
-							{col > 0 ? 'border-l border-gray-100/20 dark:border-gray-850/20' : ''}
-							{row > 0 ? 'border-t border-gray-100/20 dark:border-gray-850/20' : ''}"
-					>
-						<button
-							type="button"
-							class="absolute inset-0"
-							aria-label={formatDay(day)}
-							on:click={() => handleDayClick(day)}
-						></button>
-						<div class="relative pointer-events-none flex justify-start px-0.5 mb-0.5">
-							<span
-								class="text-xs w-6 h-6 flex items-center justify-center rounded-full
-								{isToday(day)
-									? ($settings?.highContrastMode ?? false)
-										? 'bg-blue-600 text-white'
-										: 'bg-blue-500 text-white'
-									: 'text-gray-500 dark:text-gray-400'}"
-							>
+				<Icon name="plus" className="size-3.5" />
+				<span>{$i18n.t('echo.calendar.new_event', { defaultValue: 'New event' })}</span>
+			</button>
+		</div>
+	</header>
+
+	<div class="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+		<CalendarSidebar
+			{calendars}
+			bind:hiddenIds
+			onCreateCalendar={() => {
+				editingCalendar = null;
+				showCalendarModal = true;
+			}}
+			onEditCalendar={(cal) => {
+				editingCalendar = cal;
+				showCalendarModal = true;
+			}}
+			onDeleteCalendar={(cal) => {
+				deleteCalTarget = cal;
+				showDeleteCalConfirm = true;
+			}}
+		/>
+
+		<div class="min-w-0 flex-1 overflow-auto rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+			{#if loading}
+				<p class="py-12 text-center text-xs text-gray-500">{$i18n.t('echo.common.loading')}</p>
+			{:else}
+				<div class="grid {viewMode === 'day' ? 'grid-cols-1' : 'grid-cols-7'} divide-x divide-y divide-gray-100 dark:divide-gray-800">
+					{#each visibleDays as day (day.toISOString())}
+						{@const isCurrentMonth = day.getMonth() === cursor.getMonth()}
+						{@const isToday = sameDay(day, today)}
+						{@const dayEvents = eventsForDay(day)}
+						<div
+							role="button"
+							tabindex="0"
+							onclick={() => openCreateEvent(day)}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									openCreateEvent(day);
+								}
+							}}
+							class="flex {viewMode === 'month' ? 'min-h-24' : 'min-h-64'} flex-col gap-1 p-1.5 text-left transition hover:bg-gray-50/70 dark:hover:bg-gray-800/30 {viewMode === 'month' && !isCurrentMonth ? 'opacity-45' : ''}"
+						>
+							<span class="inline-flex size-6 items-center justify-center self-end rounded-full text-[11px] font-medium tabular-nums {isToday ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900' : 'text-gray-600 dark:text-gray-300'}">
 								{day.getDate()}
 							</span>
-						</div>
-						<div class="relative pointer-events-none flex flex-col gap-0 flex-1 overflow-hidden">
-							{#each dayEvents.slice(0, 3) as evt (evt.instance_id || evt.id)}
+							{#each dayEvents as ev (`${ev.id}-${ev.start_at}`)}
 								<CalendarEventChip
-									event={evt}
-									calendarColor={calColorMap[evt.calendar_id]}
-									on:click={() => handleEventClick(evt)}
+									event={ev}
+									color={colorByCalendar[ev.calendar_id] ?? '#3b82f6'}
+									onclick={handleEventClick}
 								/>
 							{/each}
-							{#if dayEvents.length > 3}
-								<button
-									type="button"
-									class="pointer-events-auto text-[0.625rem] text-gray-400 dark:text-gray-500 px-1 mt-auto hover:text-gray-700 dark:hover:text-gray-200 text-left w-full truncate z-10"
-									on:click={() => goToDayView(day)}
-								>
-									{$i18n.t('and {{COUNT}} more', { COUNT: dayEvents.length - 3 })}
-								</button>
-							{/if}
 						</div>
-					</div>
-				{/each}
-			</div>
-		</div>
-
-		<!-- Week View -->
-	{:else if view === 'week'}
-		<div class="flex-1 flex flex-col min-h-0 px-3 pb-3">
-			<div
-				class="flex-1 rounded-2xl bg-white dark:bg-gray-900 border border-gray-100/30 dark:border-gray-850/30 overflow-hidden relative"
-			>
-				<div class="absolute inset-0 overflow-x-auto flex flex-col">
-					<div class="min-w-[43.75rem] flex flex-col flex-1">
-						<div
-							class="grid grid-cols-[52px_repeat(7,1fr)] shrink-0 border-b border-gray-100/30 dark:border-gray-850/30"
-						>
-							<div></div>
-							{#each weekDays as day}
-								<div
-									class="text-center py-2.5 {day.getDay() > 0
-										? 'border-l border-gray-100/20 dark:border-gray-850/20'
-										: ''}"
-								>
-									<div class="text-[0.6875rem] text-gray-400 dark:text-gray-500">
-										{DAY_NAMES[day.getDay()]}
-									</div>
-									<div
-										class="text-sm mt-0.5 w-7 h-7 flex items-center justify-center mx-auto rounded-full {isToday(
-											day
-										)
-											? ($settings?.highContrastMode ?? false)
-												? 'bg-blue-600 text-white'
-												: 'bg-blue-500 text-white'
-											: ''}"
-									>
-										{day.getDate()}
-									</div>
-								</div>
-							{/each}
-						</div>
-
-						<div class="flex-1 overflow-y-auto">
-							{#each hours as hour}
-								<div
-									class="grid grid-cols-[52px_repeat(7,1fr)] min-h-[3.25rem] {hour > 0
-										? 'border-t border-gray-100/15 dark:border-gray-850/15'
-										: ''}"
-								>
-									<div
-										class="text-[0.625rem] text-gray-400 dark:text-gray-500 text-right pr-2 select-none -mt-1.5 z-10"
-									>
-										{hour > 0 ? formatHour(hour) : ''}
-									</div>
-									{#each weekDays as day}
-										{@const hourEvents = getEventsForHour(day, hour, filteredEvents)}
-										<div
-											class="relative px-0.5 py-0.5 {day.getDay() > 0
-												? 'border-l border-gray-100/15 dark:border-gray-850/15'
-												: ''} hover:bg-gray-50/50 dark:hover:bg-gray-850/20 transition cursor-pointer min-w-0 flex flex-col"
-										>
-											<button
-												type="button"
-												class="absolute inset-0"
-												aria-label={formatDayHour(day, hour)}
-												on:click={() => handleHourClick(day, hour)}
-											></button>
-											<div
-												class="relative pointer-events-none flex flex-col gap-0.5 w-full min-h-0"
-											>
-												{#each hourEvents.slice(0, 3) as evt (evt.instance_id || evt.id)}
-													<CalendarEventChip
-														event={evt}
-														calendarColor={calColorMap[evt.calendar_id]}
-														on:click={() => handleEventClick(evt)}
-													/>
-												{/each}
-												{#if hourEvents.length > 3}
-													<button
-														type="button"
-														class="pointer-events-auto text-[0.625rem] text-gray-400 dark:text-gray-500 px-1 mt-auto hover:text-gray-700 dark:hover:text-gray-200 text-left w-full truncate z-10"
-														on:click={() => goToDayView(day)}
-													>
-														{$i18n.t('and {{COUNT}} more', { COUNT: hourEvents.length - 3 })}
-													</button>
-												{/if}
-											</div>
-										</div>
-									{/each}
-								</div>
-							{/each}
-						</div>
-					</div>
+					{/each}
 				</div>
-			</div>
+			{/if}
 		</div>
-
-		<!-- Day View -->
-	{:else}
-		<div class="flex-1 flex flex-col min-h-0 px-3 pb-3">
-			<div
-				class="flex-1 rounded-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-100/30 dark:border-gray-850/30 overflow-y-auto"
-			>
-				{#each hours as hour}
-					{@const hourEvents = getEventsForHour(currentDate, hour, filteredEvents)}
-					<div
-						class="flex min-h-[3.25rem] {hour > 0
-							? 'border-t border-gray-100/15 dark:border-gray-850/15'
-							: ''}"
-					>
-						<div
-							class="w-14 shrink-0 text-[0.625rem] text-gray-400 dark:text-gray-500 text-right pr-3 mt-1 select-none"
-						>
-							{formatHour(hour)}
-						</div>
-						<div
-							class="relative flex-1 border-l border-gray-100/15 dark:border-gray-850/15 px-1.5 py-0.5
-								hover:bg-gray-50/50 dark:hover:bg-gray-850/20 transition cursor-pointer flex flex-col text-left justify-start"
-						>
-							<button
-								type="button"
-								class="absolute inset-0"
-								aria-label={formatDayHour(currentDate, hour)}
-								on:click={() => handleHourClick(currentDate, hour)}
-							></button>
-							<div class="relative pointer-events-none flex flex-col gap-0.5 w-full">
-								{#each hourEvents as evt (evt.instance_id || evt.id)}
-									<CalendarEventChip
-										event={evt}
-										calendarColor={calColorMap[evt.calendar_id]}
-										on:click={() => handleEventClick(evt)}
-									/>
-								{/each}
-							</div>
-						</div>
-					</div>
-				{/each}
-			</div>
-		</div>
-	{/if}
+	</div>
 </div>
+
+<CalendarEventModal
+	bind:show={showEventModal}
+	event={editingEvent}
+	{calendars}
+	defaultDate={newEventDate}
+	onsave={() => void loadEvents()}
+/>
+
+<CreateCalendarModal
+	bind:show={showCalendarModal}
+	calendar={editingCalendar}
+	onsave={() => void loadCalendarsAndEvents()}
+/>
+
+<ConfirmDialog
+	bind:show={showDeleteCalConfirm}
+	title={$i18n.t('echo.calendar.delete_calendar', { defaultValue: 'Delete calendar' })}
+	message={deleteCalTarget?.name ?? ''}
+	confirmLabel={$i18n.t('echo.common.delete')}
+	onConfirm={confirmDeleteCalendar}
+/>

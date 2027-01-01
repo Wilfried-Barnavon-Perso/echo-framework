@@ -1,318 +1,159 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { onMount, tick, getContext } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-
-	import dayjs from 'dayjs';
-	import localizedFormat from 'dayjs/plugin/localizedFormat';
-
-	import { settings, chatId, WEBUI_NAME, models, config, user as sessionUser } from '$lib/stores';
-	import { convertMessagesToHistory, createMessagesList, getDeepestChildId } from '$lib/utils';
-
-	import { getChatByShareId, cloneSharedChatById, forkChatById } from '$lib/apis/chats';
-
-	import Messages from '$lib/components/chat/Messages.svelte';
-
-	import { getUserInfoById, getUserSettings } from '$lib/apis/users';
-	import { getModels } from '$lib/apis';
-	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte'; // [ECHO-V6-HOOK]
 	import { toast } from 'svelte-sonner';
+	import dayjs from '$lib/dayjs';
+	import { cloneSharedChatById, getChatByShareId } from '$lib/apis/chats';
+	import { user } from '$lib/stores';
+	import {
+		registerEchoHostComponents,
+		type EchoHostComponent
+	} from '$lib/stores/echo/hostComponents';
+	import type { ChatHistory } from '$lib/utils/windowedHistory';
+	import Loader from '$lib/components/common/Loader.svelte';
+	import Messages from '$lib/components/chat/Messages.svelte';
+	import EchoMarkdown from '$lib/components/chat/Messages/Markdown/EchoMarkdown.svelte';
+	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
+	import MCPApp from '$lib/components/chat/Messages/MCPApp.svelte';
+	import FileItemModal from '$lib/components/chat/Files/FileItemModal.svelte';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-	dayjs.extend(localizedFormat);
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	let loaded = false;
-	let forking = false;
+	let loading = $state(true);
+	let cloning = $state(false);
+	let errorMsg = $state('');
+	let sharedId = $state('');
+	let targetChatId = $state('');
+	let title = $state('');
+	let updatedAt = $state<number | null>(null);
+	let history = $state<ChatHistory>({ messages: {}, currentId: null });
+	let autoScroll = $state(false);
 
-	let autoScroll = true;
-	let processing = '';
-	let messagesComponent;
+	const shareIdParam = $derived($page.params.id ?? '');
+	const token = () => (typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '');
 
-	// let chatId = $page.params.id;
-	let showModelSelector = false;
-	let selectedModels = [''];
-
-	let chat = null;
-	let user = null;
-
-	let title = '';
-	let files = [];
-
-	let messages = [];
-	let history = {
-		messages: {},
-		currentId: null
-	};
-
-	$: messages = createMessagesList(history, history.currentId);
-	$: canClone =
-		$sessionUser &&
-		($sessionUser.role === 'admin' || ($sessionUser.permissions?.chat?.import ?? true));
-
-	// Reading history here would rerun this on every history change.
-	$: if ($page.params.id) {
-		loadAndScroll();
-	}
-
-	// Web functions
-
-	const loadAndScroll = async () => {
-		if (await loadSharedChat()) {
-			loaded = true;
-			await tick();
-			const target = $page.url.searchParams.get('message');
-			if (target && history.messages[target]) {
-				autoScroll = false;
-				history.currentId = getDeepestChildId(history, target);
-				await tick();
-				await messagesComponent?.scrollToMessage(target);
-			} else messagesComponent?.scrollToBottom();
-		} else if (localStorage.token) {
-			await goto('/');
-		} else {
-			await goto(`/auth?redirect=${encodeURIComponent($page.url.pathname)}`);
-		}
-	};
-
-	const loadSharedChat = async () => {
-		const token = localStorage.token ?? '';
-		const shareId = $page.params.id;
-		if (!shareId) return null;
-
-		const userSettings = token
-			? await getUserSettings(token).catch((error) => {
-					console.error(error);
-					return null;
-				})
-			: null;
-
-		if (userSettings) {
-			settings.set(userSettings.ui);
-		} else {
-			let localStorageSettings = {} as Parameters<(typeof settings)['set']>[0];
-
-			try {
-				localStorageSettings = JSON.parse(localStorage.getItem('settings') ?? '{}');
-			} catch (e: unknown) {
-				console.error('Failed to parse settings from localStorage', e);
-			}
-
-			settings.set(localStorageSettings);
-		}
-
-		await models.set(
-			token
-				? await getModels(
-						token,
-						$config?.features?.enable_direct_connections
-							? ($settings?.directConnections ?? null)
-							: null
-					).catch((error) => {
-						console.error(error);
-						return [];
-					})
-				: []
-		);
-		await chatId.set(shareId);
-		chat = await getChatByShareId(token, shareId).catch(() => null);
-
-		if (chat?.chat?.share_mode === 'continue' && chat.id !== shareId) {
-			await goto(`/c/${chat.id}${$page.url.search}`, { replaceState: true });
-			return true;
-		}
-
-		if (chat) {
-			user = token
-				? await getUserInfoById(token, chat.user_id).catch((error) => {
-						console.error(error);
-						return null;
-					})
-				: null;
-
-			const chatContent = chat.chat;
-
-			if (chatContent) {
-				console.log(chatContent);
-
-				selectedModels =
-					(chatContent?.models ?? undefined) !== undefined
-						? chatContent.models
-						: [chatContent.models ?? ''];
-				history =
-					(chatContent?.history ?? undefined) !== undefined
-						? chatContent.history
-						: convertMessagesToHistory(chatContent.messages);
-				title = chatContent.title;
-
-				autoScroll = true;
-				await tick();
-
-				if (messages.length > 0 && messages.at(-1)?.id && messages.at(-1)?.id in history.messages) {
-					history.messages[messages.at(-1)?.id].done = true;
-				}
-				await tick();
-
-				return true;
-			} else {
-				return null;
-			}
-		}
-	};
-
-	const forkSharedChat = async (messageId: string | null = null) => {
-		const shareId = $page.params.id;
-		if (!canClone || !shareId || forking) return;
-		forking = true;
-		const toastId = toast.loading($i18n.t('Forking chat...'));
-		try {
-			const result = await forkChatById(
-				localStorage.token,
-				shareId,
-				messageId ?? history.currentId
-			);
-			if (result?.id) {
-				await goto(`/c/${result.id}`);
-				toast.success($i18n.t('Chat forked'), { id: toastId });
-			} else {
-				toast.error($i18n.t('Failed to fork chat'), { id: toastId });
-			}
-		} catch (error) {
-			toast.error(`${error}`, { id: toastId });
-		} finally {
-			forking = false;
-		}
-	};
-
-	const cloneSharedChat = async () => {
-		if (!canClone) {
-			toast.error($i18n.t('Access prohibited'));
+	async function loadShared(sid: string) {
+		if (!sid) {
+			loading = false;
+			errorMsg = $i18n.t('echo.share.not_found', { defaultValue: 'Shared chat not found' });
 			return;
 		}
-
-		if (!chat) return;
-
-		const res = await cloneSharedChatById(localStorage.token, chat.id).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			goto(`/c/${res.id}`);
-		}
-	};
-
-	// [ECHO-V6-HOOK] Retour arrière vers la vue appelante (ou repli admin/accueil).
-	const goBack = async () => {
-		let sameOriginReferrer = false;
+		loading = true;
+		errorMsg = '';
 		try {
-			sameOriginReferrer =
-				Boolean(document.referrer) &&
-				new URL(document.referrer).origin === window.location.origin;
-		} catch {
-			sameOriginReferrer = false;
+			const res = (await getChatByShareId(token(), sid)) as Record<string, any>;
+			const inner = (res?.chat ?? {}) as Record<string, any>;
+			const cid = typeof res?.chat_id === 'string' && res.chat_id ? res.chat_id : String(res?.id ?? '');
+			if (inner.share_mode === 'continue' && cid && cid !== sid) {
+				await goto(`/c/${encodeURIComponent(cid)}`, { replaceState: true });
+				return;
+			}
+			sharedId = String(res?.id ?? sid);
+			targetChatId = cid;
+			title = String(res?.title ?? inner?.title ?? 'Shared Chat');
+			updatedAt = typeof res?.updated_at === 'number' ? res.updated_at : null;
+			const rawHistory = (inner?.history ?? {}) as ChatHistory;
+			history = {
+				messages: rawHistory.messages ?? {},
+				currentId: rawHistory.currentId ?? null
+			};
+		} catch (err: any) {
+			errorMsg = err?.message ?? $i18n.t('echo.share.not_found', { defaultValue: 'Shared chat not found' });
+		} finally {
+			loading = false;
 		}
+	}
 
-		if (sameOriginReferrer && window.history.length > 1) {
+	async function handleClone() {
+		const idToClone = targetChatId || sharedId;
+		if (!idToClone || cloning) return;
+		cloning = true;
+		try {
+			const cloned = (await cloneSharedChatById(token(), idToClone, title || undefined)) as Record<string, any>;
+			if (cloned?.id) {
+				await goto(`/c/${encodeURIComponent(String(cloned.id))}`);
+			}
+		} catch (err: any) {
+			toast.error(err?.message ?? $i18n.t('echo.share.clone_error', { defaultValue: 'Unable to clone chat' }));
+		} finally {
+			cloning = false;
+		}
+	}
+
+	function goBack() {
+		if (typeof window !== 'undefined' && window.history.length > 1) {
 			window.history.back();
 		} else {
-			await goto($sessionUser?.role === 'admin' ? '/admin/users' : '/');
+			void goto('/');
 		}
-	};
+	}
+
+	onMount(() => {
+		registerEchoHostComponents({
+			Markdown: EchoMarkdown as unknown as EchoHostComponent,
+			Messages: Messages as unknown as EchoHostComponent
+		});
+		void loadShared(shareIdParam);
+	});
 </script>
 
-<svelte:head>
-	<!-- LICENSE covers this Open WebUI browser-title identifier.
-	Do not alter, remove, obscure, or replace it except as LICENSE permits:
-	https://docs.openwebui.com/license. -->
-	<title>
-		{title
-			? `${title.length > 30 ? `${title.slice(0, 30)}...` : title} / ${$WEBUI_NAME}`
-			: `${$WEBUI_NAME}`}
-	</title>
-	<meta name="robots" content="noindex,nofollow" />
-</svelte:head>
-
-{#if loaded}
-	<div
-		class="h-screen max-h-[100dvh] w-full flex flex-col text-gray-700 dark:text-gray-100 bg-white dark:bg-gray-900"
-	>
-		<div class="flex flex-col flex-auto justify-center relative">
-			<div
-				class="@container flex flex-col w-full flex-auto overflow-auto h-0"
-				id="messages-container"
+<div class="flex h-dvh w-full flex-col bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+	<header class="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-gray-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-gray-800 dark:bg-gray-900/90">
+		<div class="flex min-w-0 items-center gap-2.5">
+			<button
+				type="button"
+				onclick={goBack}
+				class="rounded-lg p-1.5 text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+				aria-label={$i18n.t('echo.share.back', { defaultValue: 'Back' })}
 			>
-				<header
-					class="sticky top-0 z-30 mx-auto w-full max-w-[58rem] shrink-0 bg-white px-2 dark:bg-gray-900"
-				>
-					<div
-						class="pointer-events-none absolute inset-x-0 top-full h-10 z-[-1] bg-linear-to-b from-white to-transparent dark:from-gray-900"
-					></div>
-					<div class="flex items-center gap-3 px-3 py-2">
-						{#if $sessionUser}
-							<button
-								type="button"
-								class="flex size-7 shrink-0 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
-								aria-label={$i18n.t('Back')}
-								title={$i18n.t('Back')}
-								on:click={goBack}
-							>
-								<ArrowLeft className="size-4" />
-							</button>
-						{/if}
-						<h1
-							class="min-w-0 truncate text-[0.9375rem] font-normal text-gray-700 dark:text-gray-300"
-							{title}
-						>
-							{title}
-						</h1>
-						<time
-							class="ms-auto shrink-0 whitespace-nowrap text-xs text-gray-400 dark:text-gray-500"
-							datetime={dayjs(chat.chat.timestamp || chat.created_at * 1000)
-								.locale($i18n.language)
-								.toISOString()}
-						>
-							{dayjs(chat.chat.timestamp || chat.created_at * 1000)
-								.locale($i18n.language)
-								.format('LLL')}
-						</time>
-					</div>
-				</header>
-
-				<div class=" h-full w-full flex flex-col py-2" role="main">
-					<div class="w-full">
-						<Messages
-							bind:this={messagesComponent}
-							className="h-full flex pb-8"
-							{user}
-							chatId={$chatId}
-							readOnly={true}
-							forkHandler={canClone ? forkSharedChat : null}
-							{selectedModels}
-							{processing}
-							bind:history
-							bind:messages
-							bind:autoScroll
-							bottomPadding={files.length > 0}
-							sendMessage={() => {}}
-							continueResponse={() => {}}
-							regenerateResponse={() => {}}
-						/>
-					</div>
-				</div>
+				<Icon name="chevron-right" className="size-4 rotate-180" />
+			</button>
+			<div class="min-w-0">
+				<h1 class="truncate text-sm font-semibold">{title || $i18n.t('echo.share.title', { defaultValue: 'Shared Chat' })}</h1>
+				{#if updatedAt}
+					<p class="text-[0.7rem] text-gray-500">{dayjs.unix(updatedAt).format('LLL')}</p>
+				{/if}
 			</div>
-
-			{#if canClone}
-				<div
-					class="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center gap-2 bg-linear-to-t from-white dark:from-gray-900 to-transparent pb-5 pt-10"
-				>
-					<button
-						class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white pointer-events-auto"
-						on:click={cloneSharedChat}
-					>
-						{$i18n.t('Clone Chat')}
-					</button>
-				</div>
-			{/if}
 		</div>
-	</div>
-{/if}
+		{#if !loading && !errorMsg && $user}
+			<button
+				type="button"
+				disabled={cloning}
+				onclick={() => void handleClone()}
+				class="shrink-0 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
+			>
+				{$i18n.t('echo.share.clone', { defaultValue: 'Clone Chat' })}
+			</button>
+		{/if}
+	</header>
+
+	<main class="min-h-0 flex-1 overflow-y-auto">
+		{#if loading}
+			<div class="flex h-full items-center justify-center">
+				<Loader size="md" />
+			</div>
+		{:else if errorMsg}
+			<div class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-gray-500">
+				<p>{errorMsg}</p>
+			</div>
+		{:else}
+			<Messages
+				chatId={targetChatId || sharedId}
+				user={$user}
+				{history}
+				bind:autoScroll
+				readOnly={true}
+				allowDelete={false}
+				forkHandler={handleClone}
+				iframeComponent={FullHeightIframe as unknown as EchoHostComponent}
+				mcpAppComponent={MCPApp as unknown as EchoHostComponent}
+				fileModalComponent={FileItemModal as unknown as EchoHostComponent}
+			/>
+		{/if}
+	</main>
+</div>

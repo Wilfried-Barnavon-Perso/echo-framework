@@ -1,169 +1,133 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, createEventDispatcher, onMount, tick } from 'svelte';
-	const i18n = getContext('i18n');
-
-	import { toast } from 'svelte-sonner';
-	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
-
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { updateUserStatus } from '$lib/apis/users';
-	import { settings, user } from '$lib/stores';
-
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import XMark from './icons/XMark.svelte';
-	import EmojiPicker from '$lib/components/common/EmojiPicker.svelte';
-	import FaceSmile from './icons/EmojiFace.svelte';
+	import { user } from '$lib/stores';
 	import Emoji from '$lib/components/common/Emoji.svelte';
+	import EmojiPicker from '$lib/components/common/EmojiPicker.svelte';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	export let show = false;
-	export let onSave: Function = () => {};
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	let emoji = '';
-	let message = '';
+	let {
+		show = $bindable(false),
+		onSave
+	}: {
+		show?: boolean;
+		onSave?: () => void | Promise<void>;
+	} = $props();
 
-	let loading = false;
+	let statusEmoji = $state('');
+	let statusMessage = $state('');
+	let pickerOpen = $state(false);
+	let saving = $state(false);
+	let errorMsg = $state('');
 
-	const highContrastInputClass =
-		'rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
-
-	const submitHandler = async () => {
-		loading = true;
-		const res = await updateUserStatus(localStorage.token, {
-			status_emoji: emoji,
-			status_message: message
-		}).catch((error) => {
-			toast.error(`${error}`);
-			loading = false;
-			return null;
-		});
-
-		if (res) {
-			toast.success($i18n.t('Status updated successfully'));
-			onSave();
-		} else {
-			toast.error($i18n.t('Failed to update status'));
+	$effect(() => {
+		if (show) {
+			statusEmoji = typeof $user?.status_emoji === 'string' ? $user.status_emoji : '';
+			statusMessage = typeof $user?.status_message === 'string' ? $user.status_message : '';
+			pickerOpen = false;
+			errorMsg = '';
 		}
+	});
 
-		show = false;
-		loading = false;
-	};
-
-	$: if (show) {
-		init();
-	} else {
-		resetHandler();
-	}
-
-	const init = async () => {
-		emoji = $user?.status_emoji || '';
-		message = $user?.status_message || '';
-
-		await tick();
-		const input = document.getElementById('status-message') as HTMLInputElement;
-		if (input) {
-			input.focus();
-			input.select();
+	const submit = async () => {
+		saving = true;
+		errorMsg = '';
+		try {
+			const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+			await updateUserStatus(token, {
+				status_emoji: statusEmoji,
+				status_message: statusMessage.trim()
+			});
+			await onSave?.();
+			show = false;
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.errors.generic');
+		} finally {
+			saving = false;
 		}
-	};
-
-	const resetHandler = () => {
-		emoji = '';
-		message = '';
-		loading = false;
 	};
 </script>
 
-<Modal ariaLabel={$i18n.t('Set your status')} size="sm" bind:show>
-	<div>
-		<div class=" flex justify-between dark:text-gray-300 px-4 pt-3 pb-1">
-			<div class=" text-sm self-center">
-				{$i18n.t('Set your status')}
-			</div>
-			<button
-				aria-label={$i18n.t('Close')}
-				class="self-center rounded-lg py-1 text-gray-500 transition hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 px-0"
-				on:click={() => {
-					show = false;
-				}}
-			>
-				<XMark className={'size-4'} />
-			</button>
-		</div>
-
-		<div class="flex flex-col md:flex-row w-full px-4 pb-4 md:space-x-4 dark:text-gray-200">
-			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
-				<form
-					class="flex flex-col w-full"
-					on:submit|preventDefault={() => {
-						submitHandler();
-					}}
+{#if show}
+	<div class="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-3 flex items-center justify-between">
+				<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{$i18n.t('echo.shell.user_menu.status_title')}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.shell.common.dismiss')}
+					onclick={() => (show = false)}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-					<div>
-						<div class="text-xs text-gray-500 mb-1.5">
-							{$i18n.t('Status')}
-						</div>
+					<Icon name="x" className="size-4" />
+				</button>
+			</div>
 
-						<div
-							class="flex items-center px-2.5 py-2 gap-3 border border-gray-100/50 dark:border-gray-850/50 rounded-xl"
-						>
-							<EmojiPicker
-								onClose={() => {}}
-								onSubmit={(name) => {
-									console.log(name);
-									emoji = name;
-								}}
-							>
-								<button type="button" aria-label={$i18n.t('Emoji')} class=" flex items-center">
-									{#if emoji}
-										<Emoji shortCode={emoji} />
-									{:else}
-										<FaceSmile />
-									{/if}
-								</button>
-							</EmojiPicker>
-
-							<input
-								aria-label={$i18n.t('Status')}
-								id="status-message"
-								type="text"
-								bind:value={message}
-								class={`w-full flex-1 text-sm ${($settings?.highContrastMode ?? false) ? highContrastInputClass : 'bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700'}`}
-								placeholder={$i18n.t("What's on your mind?")}
-								autocomplete="off"
-								required
-							/>
-
-							<button
-								type="button"
-								aria-label={$i18n.t('Clear')}
-								on:click={() => {
-									emoji = '';
-									message = '';
-								}}
-							>
-								<XMark />
-							</button>
-						</div>
+			<div class="relative mb-3 flex items-center gap-2">
+				<button
+					type="button"
+					onclick={() => (pickerOpen = !pickerOpen)}
+					class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-50 text-base hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800"
+				>
+					{#if statusEmoji}
+						<Emoji shortCode={statusEmoji} className="size-5" />
+					{:else}
+						<Icon name="sparkles" className="size-4 text-gray-400" />
+					{/if}
+				</button>
+				<input
+		id="echo-lib-components-layout-sidebar-userstatusmodal-1"
+		name="echo-lib-components-layout-sidebar-userstatusmodal-1"
+					type="text"
+					bind:value={statusMessage}
+					placeholder={$i18n.t('echo.shell.user_menu.status_placeholder')}
+					class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950"
+				/>
+				{#if pickerOpen}
+					<div class="absolute left-0 top-full z-50 mt-1">
+						<EmojiPicker
+							searchPlaceholder={$i18n.t('echo.shell.sidebar.search_placeholder')}
+							onSelect={(code) => {
+								statusEmoji = code;
+								pickerOpen = false;
+							}}
+						/>
 					</div>
+				{/if}
+			</div>
 
-					<div class="flex justify-end pt-3 text-sm font-normal gap-1.5">
-						<button
-							class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white disabled:cursor-not-allowed"
-							type="submit"
-							disabled={loading}
-						>
-							{$i18n.t('Save')}
+			{#if errorMsg}
+				<p class="mb-2 text-xs text-red-600 dark:text-red-400">{errorMsg}</p>
+			{/if}
 
-							{#if loading}
-								<div class="shrink-0">
-									<Spinner className="size-3" />
-								</div>
-							{/if}
-						</button>
-					</div>
-				</form>
+			<div class="flex justify-end gap-2">
+				<button
+					type="button"
+					onclick={() => (show = false)}
+					class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+				>
+					{$i18n.t('echo.shell.common.cancel')}
+				</button>
+				<button
+					type="button"
+					disabled={saving}
+					onclick={() => void submit()}
+					class="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-gray-900"
+				>
+					{$i18n.t('echo.shell.folders.save')}
+				</button>
 			</div>
 		</div>
 	</div>
-</Modal>
+{/if}

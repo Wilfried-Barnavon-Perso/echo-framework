@@ -1,703 +1,244 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
-	import { getContext, tick } from 'svelte';
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-
-	import fileSaver from 'file-saver';
-	const { saveAs } = fileSaver;
-
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
-	import DropdownSub from '$lib/components/common/DropdownSub.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Tags from '$lib/components/chat/Tags.svelte';
 	import {
 		getChatById,
-		getChatPinnedStatusById,
-		toggleChatPinnedStatusById
+		resumeChatInNewSession,
+		toggleChatPinById
 	} from '$lib/apis/chats';
-	import { resumeChatInNewSession, type ResumeChatResponse } from '$lib/apis/echo/chat_actions';
-	import { chats, config, folders, settings, theme, user, visibleControls } from '$lib/stores';
-	import { refreshSidebar } from '$lib/stores/chatList';
-	import { copyToClipboard, createMessagesList } from '$lib/utils';
-	import { formatMessagesAsText } from '$lib/utils/echo/chatExportText';
-	import ClipboardIcon from '$lib/components/icons/Clipboard.svelte';
-	import ArchiveBoxIcon from '$lib/components/icons/ArchiveBox.svelte';
-	import CopyIcon from './icons/Copy.svelte';
-	import DownloadIcon from './icons/Download.svelte';
-	import EditPencilIcon from './icons/EditPencil.svelte';
-	import FolderIcon from './icons/Folder.svelte';
-	import Messages from '$lib/components/chat/Messages.svelte';
-	import PinIcon from './icons/Pin.svelte';
-	import PinSlashIcon from './icons/PinSlash.svelte';
-	import ShareIcon from './icons/Share.svelte';
-	import TrashIcon from './icons/Trash.svelte';
-	import ChatCheckIcon from '$lib/components/icons/ChatCheck.svelte';
-	import ArrowForwardIcon from '$lib/components/icons/ArrowForward.svelte';
-	import HashtagIcon from './icons/Hashtag.svelte';
+	import { createMessagesList, type MessageNodeLike } from '$lib/utils';
+	import {
+		formatMessagesAsText,
+		type ExportableMessage
+	} from '$lib/utils/echo/chatExportText';
 	import { copyChatId, isPersistableChatId } from '$lib/utils/echo/chatId';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	export let shareHandler: Function;
-	export let moveChatHandler: Function;
+	let {
+		chatId,
+		title = '',
+		pinned = false,
+		archived = false,
+		readonly = false,
+		onRename,
+		onDelete,
+		onArchive,
+		onClone,
+		onShare,
+		onMarkUnread,
+		onPinChange
+	}: {
+		chatId: string;
+		title?: string;
+		pinned?: boolean;
+		archived?: boolean;
+		readonly?: boolean;
+		onRename?: () => void;
+		onDelete?: () => void;
+		onArchive?: () => void;
+		onClone?: () => void;
+		onShare?: () => void;
+		onMarkUnread?: () => void;
+		onPinChange?: (nextPinned: boolean) => void;
+	} = $props();
 
-	export let cloneChatHandler: Function;
-	export let archiveChatHandler: Function;
-	export let renameHandler: Function;
-	export let deleteHandler: Function;
-	export let scheduleAutomationHandler: (() => void) | null = null;
-	export let onOpen: () => void = () => {};
-	export let onClose: Function;
-	export let markUnreadHandler: Function = () => {};
+	let open = $state(false);
+	let busy = $state(false);
+	let rootEl = $state<HTMLDivElement | null>(null);
 
-	export let chatId = '';
-	export let archived = false;
-	export let readonly = false;
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
 
-	let show = false;
-	let pinned = false;
-
-	let chat = null;
-	let showFullMessages = false;
-	let resuming = false;
-	let showIncompleteRagConfirm = false;
-	let pendingResumeResult: ResumeChatResponse | null = null;
-
-	export let onPinChange: (chat: {
-		pinned: boolean;
-		folder_id: string | null;
-	}) => void | Promise<void> = () => {};
-
-	const pinHandler = async () => {
-		const chat = await toggleChatPinnedStatusById(localStorage.token, chatId);
-		await onPinChange(chat);
+	const triggerDownload = (filename: string, content: string, mime: string) => {
+		const blob = new Blob([content], { type: mime });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = filename;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
 	};
 
-	const checkPinned = async () => {
-		pinned = await getChatPinnedStatusById(localStorage.token, chatId);
+	const loadExportMessages = async (): Promise<{
+		raw: Record<string, unknown>;
+		messages: ExportableMessage[];
+	}> => {
+		const raw = await getChatById(getToken(), chatId);
+		const chatObj = (raw.chat ?? {}) as {
+			history?: { messages?: Record<string, MessageNodeLike>; currentId?: string | null };
+			messages?: ExportableMessage[];
+		};
+		const fromHistory = chatObj.history?.messages
+			? createMessagesList(chatObj.history, chatObj.history.currentId)
+			: [];
+		const messages = (
+			fromHistory.length > 0 ? fromHistory : (chatObj.messages ?? [])
+		) as ExportableMessage[];
+		return { raw, messages };
 	};
 
-	const getChatAsText = async (chat) => {
-		const history = chat?.chat?.history;
-		if (!history) {
-			return '';
-		}
-		const messages = createMessagesList(history, history.currentId);
-		return formatMessagesAsText(messages);
+	const exportJson = async () => {
+		open = false;
+		const { raw } = await loadExportMessages();
+		triggerDownload(`${title || chatId}.json`, JSON.stringify([raw], null, 2), 'application/json');
 	};
 
-	const copyChat = async () => {
-		const targetChat = await getChatById(localStorage.token, chatId);
-		if (!targetChat) {
-			return;
-		}
-
-		const chatText = await getChatAsText(targetChat);
-		const res = await copyToClipboard(chatText).catch((e) => {
-			console.error(e);
-		});
-
-		if (res) {
-			toast.success($i18n.t('Copied to clipboard'));
-		}
+	const exportTxt = async () => {
+		open = false;
+		const { messages } = await loadExportMessages();
+		const text = formatMessagesAsText(messages);
+		triggerDownload(`${title || chatId}.txt`, text, 'text/plain;charset=utf-8');
 	};
 
-	const downloadTxt = async () => {
-		const chat = await getChatById(localStorage.token, chatId);
-		if (!chat) {
-			return;
-		}
-
-		const chatText = await getChatAsText(chat);
-		let blob = new Blob([chatText], {
-			type: 'text/plain'
-		});
-
-		saveAs(blob, `chat-${chat.chat.title}.txt`);
+	const exportPdf = async () => {
+		open = false;
+		const { messages } = await loadExportMessages();
+		const text = formatMessagesAsText(messages);
+		const { jsPDF } = await import('jspdf');
+		const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+		const lines = doc.splitTextToSize(text || title || chatId, 520);
+		doc.text(lines, 40, 48);
+		doc.save(`${title || chatId}.pdf`);
 	};
 
-	const downloadPdf = async () => {
-		chat = await getChatById(localStorage.token, chatId);
-		if (!chat) {
-			return;
-		}
-
-		const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([
-			import('jspdf'),
-			import('html2canvas-pro')
-		]);
-
-		if ($settings?.stylizedPdfExport ?? true) {
-			showFullMessages = true;
-			await tick();
-
-			const containerElement = document.getElementById('full-messages-container');
-			if (containerElement) {
-				try {
-					const isDarkMode = document.documentElement.classList.contains('dark');
-					const virtualWidth = 800; // px, fixed width for cloned element
-
-					// Clone and style
-					const clonedElement = containerElement.cloneNode(true);
-					clonedElement.classList.add('text-black');
-					clonedElement.classList.add('dark:text-white');
-					clonedElement.style.width = `${virtualWidth}px`;
-					clonedElement.style.position = 'absolute';
-					clonedElement.style.left = '-9999px';
-					clonedElement.style.height = 'auto';
-					document.body.appendChild(clonedElement);
-
-					// Override content-visibility so html2canvas can capture all messages
-					clonedElement.querySelectorAll('.message-virtualized').forEach((el) => {
-						el.style.contentVisibility = 'visible';
-					});
-
-					// Let the browser compute layout for the cloned element
-					await new Promise((r) => requestAnimationFrame(r));
-
-					const pdf = new jsPDF('p', 'mm', 'a4');
-					const pageWidthMM = 210;
-					const pageHeightMM = 297;
-
-					const pagePixelHeight = Math.floor((virtualWidth * pageHeightMM) / pageWidthMM);
-					const rootTop = clonedElement.getBoundingClientRect().top;
-					const contentHeight = Math.ceil(clonedElement.getBoundingClientRect().height);
-
-					const blocks = [];
-					const trackedElements = new Set();
-					const collectBlocks = (element) => {
-						const children = Array.from(element.children);
-						const splittable =
-							children.length > 0 &&
-							(getComputedStyle(element).display === 'contents' ||
-								(element.getBoundingClientRect().height > pagePixelHeight / 4 &&
-									!Array.from(element.childNodes).some(
-										(childNode) =>
-											childNode.nodeType === Node.TEXT_NODE && childNode.textContent?.trim()
-									) &&
-									children.every(
-										(child) => !getComputedStyle(child).display.startsWith('inline')
-									)));
-
-						if (element !== clonedElement) trackedElements.add(element);
-
-						if (splittable) {
-							children.forEach(collectBlocks);
-						} else {
-							const { top, bottom } = element.getBoundingClientRect();
-							blocks.push({ element, top: top - rootTop, bottom: bottom - rootTop });
-						}
-					};
-					collectBlocks(clonedElement);
-
-					clonedElement.setAttribute('data-pdf-root', '');
-
-					let offsetY = 0;
-					let page = 0;
-
-					while (offsetY < contentHeight) {
-						const sliceHeight = Math.min(pagePixelHeight, contentHeight - offsetY);
-						const sliceBlocks = blocks.filter(
-							(block) => block.bottom > offsetY && block.top < offsetY + sliceHeight
-						);
-
-						const keptElements = new Set();
-						for (const { element } of sliceBlocks) {
-							for (
-								let current = element;
-								current && current !== clonedElement;
-								current = current.parentElement
-							) {
-								keptElements.add(current);
-							}
-						}
-
-						const anchor = sliceBlocks.find((block) => block.bottom > block.top);
-						anchor?.element.setAttribute('data-pdf-anchor', '');
-
-						const canvas = await html2canvas(clonedElement, {
-							backgroundColor: isDarkMode ? '#000' : '#fff',
-							useCORS: true,
-							logging: false,
-							scale: 2, // increase resolution
-							width: virtualWidth,
-							height: sliceHeight,
-							y: offsetY,
-							ignoreElements: (element) =>
-								(element.parentElement === document.body &&
-									element !== clonedElement &&
-									!['STYLE', 'LINK'].includes(element.tagName)) ||
-								(trackedElements.has(element) && !keptElements.has(element)),
-							onclone: (clonedDocument) => {
-								const clonedRoot = clonedDocument.querySelector('[data-pdf-root]');
-								const clonedAnchor = clonedDocument.querySelector('[data-pdf-anchor]');
-								if (!clonedRoot || !clonedAnchor) return;
-
-								const spacer = clonedDocument.createElement('div');
-								clonedRoot.prepend(spacer);
-
-								let spacerHeight = 0;
-								for (let pass = 0; pass < 2; pass++) {
-									spacerHeight +=
-										anchor.top -
-										(clonedAnchor.getBoundingClientRect().top -
-											clonedRoot.getBoundingClientRect().top);
-									spacer.style.height = `${spacerHeight}px`;
-								}
-							}
-						});
-
-						anchor?.element.removeAttribute('data-pdf-anchor');
-
-						const imgData = canvas.toDataURL('image/jpeg', 0.7);
-						const imgHeightMM = (sliceHeight * pageWidthMM) / virtualWidth;
-
-						if (page > 0) pdf.addPage();
-
-						if (isDarkMode) {
-							pdf.setFillColor(0, 0, 0);
-							pdf.rect(0, 0, pageWidthMM, pageHeightMM, 'F'); // black bg
-						}
-
-						pdf.addImage(imgData, 'JPEG', 0, 0, pageWidthMM, imgHeightMM);
-
-						offsetY += sliceHeight;
-						page++;
-					}
-
-					document.body.removeChild(clonedElement);
-
-					pdf.save(`chat-${chat.chat.title}.pdf`);
-
-					showFullMessages = false;
-				} catch (error) {
-					console.error('Error generating PDF', error);
-				}
-			}
-		} else {
-			console.log('Downloading PDF');
-
-			const chatText = await getChatAsText(chat);
-
-			const doc = new jsPDF();
-
-			// Margins
-			const left = 15;
-			const top = 20;
-			const right = 15;
-			const bottom = 20;
-
-			const pageWidth = doc.internal.pageSize.getWidth();
-			const pageHeight = doc.internal.pageSize.getHeight();
-			const usableWidth = pageWidth - left - right;
-			const usableHeight = pageHeight - top - bottom;
-
-			// Font size and line height
-			const fontSize = 8;
-			doc.setFontSize(fontSize);
-			const lineHeight = fontSize * 1; // adjust if needed
-
-			// Split the markdown into lines (handles \n)
-			const paragraphs = chatText.split('\n');
-
-			let y = top;
-
-			for (let paragraph of paragraphs) {
-				// Wrap each paragraph to fit the width
-				const lines = doc.splitTextToSize(paragraph, usableWidth);
-
-				for (let line of lines) {
-					// If the line would overflow the bottom, add a new page
-					if (y + lineHeight > pageHeight - bottom) {
-						doc.addPage();
-						y = top;
-					}
-					doc.text(line, left, y);
-					y += lineHeight * 0.5;
-				}
-				// Add empty line at paragraph breaks
-				y += lineHeight * 0.1;
-			}
-
-			doc.save(`chat-${chat.chat.title}.pdf`);
-		}
-	};
-
-	const downloadJSONExport = async () => {
-		const chat = await getChatById(localStorage.token, chatId);
-
-		if (chat) {
-			let blob = new Blob([JSON.stringify([chat])], {
-				type: 'application/json'
-			});
-			saveAs(blob, `chat-export-${Date.now()}.json`);
-		}
-	};
-
-	$: if (show && !readonly) {
-		checkPinned();
-	}
-
-	const resumeInNewChatHandler = async () => {
-		if (resuming || !chatId || chatId.startsWith('local:')) return;
-		resuming = true;
-		const token = typeof localStorage !== 'undefined' ? (localStorage.token ?? '') : '';
-		const loadingId = toast.loading($i18n.t('echo.chat_menu.distilling_resuming'));
-
+	const handleResume = async () => {
+		open = false;
+		busy = true;
 		try {
-			const res = await resumeChatInNewSession(token, chatId);
-			toast.dismiss(loadingId);
-
-			if (res.rag_report?.complete) {
-				await refreshSidebar(token);
-				toast.success($i18n.t('echo.chat_menu.session_resumed'));
-				await goto(`/c/${res.new_chat_id}`);
-			} else {
-				pendingResumeResult = res;
-				showIncompleteRagConfirm = true;
+			const res = await resumeChatInNewSession(getToken(), chatId);
+			if (res?.new_chat_id) {
+				await goto(`/c/${encodeURIComponent(res.new_chat_id)}`);
 			}
-		} catch (error) {
-			toast.dismiss(loadingId);
-			toast.error(`${error}`);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.shell.errors.generic'));
 		} finally {
-			resuming = false;
+			busy = false;
 		}
+	};
+
+	const handlePin = async () => {
+		open = false;
+		const updated = await toggleChatPinById(getToken(), chatId);
+		onPinChange?.(Boolean(updated?.pinned));
 	};
 </script>
 
-{#if chat && showFullMessages}
-	<div class="hidden w-full h-full flex-col">
-		<div id="full-messages-container">
-			<Messages
-				className="h-full flex pt-4 pb-8 w-full"
-				chatId={`chat-preview-${chat?.id ?? ''}`}
-				user={$user}
-				readOnly={true}
-				history={chat.chat.history}
-				messages={chat.chat.messages}
-				autoScroll={true}
-				sendMessage={() => {}}
-				continueResponse={() => {}}
-				regenerateResponse={() => {}}
-				messagesCount={null}
-				editCodeBlock={false}
-			/>
-		</div>
-	</div>
-{/if}
-
-<Dropdown
-	closeOnSelect
-	bind:show
-	onOpenChange={(state) => {
-		if (state) {
-			onOpen();
-		} else {
-			onClose();
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && open) {
+			open = false;
 		}
 	}}
->
-	<Tooltip content={$i18n.t('More')}>
-		<slot />
-	</Tooltip>
+	onclick={(e) => {
+		if (open && rootEl && !rootEl.contains(e.target as Node)) {
+			open = false;
+		}
+	}}
+/>
 
-	<div slot="content">
-		<DropdownMenu className="select-none min-w-[12.5rem] transition">
-			{#if !readonly && scheduleAutomationHandler && chatId && !chatId.startsWith('local:') && ($config?.features as any)?.enable_automations && ($user?.role === 'admin' || ($user?.permissions?.features?.automations ?? false))}
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						show = false;
-						scheduleAutomationHandler?.();
-					}}
-				>
-					<svg
-						class="size-3.5 shrink-0"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="1.5"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						aria-hidden="true"
-					>
-						<circle cx="12" cy="12" r="10" />
-						<polyline points="12 6 12 12 16 14" />
-					</svg>
-					<div class="flex items-center">{$i18n.t('echo.chat_menu.schedule_automation')}</div>
-				</button>
-			{/if}
+<div class="relative" bind:this={rootEl}>
+	<button
+		type="button"
+		disabled={busy}
+		aria-label={$i18n.t('echo.shell.chat_menu.label')}
+		aria-haspopup="menu"
+		aria-expanded={open}
+		onclick={(e) => {
+			e.stopPropagation();
+			open = !open;
+		}}
+		class="rounded p-1 text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-700 dark:hover:text-gray-100"
+	>
+		<Icon name="ellipsis" className="size-3.5" />
+	</button>
 
-			{#if !readonly && ($user?.role === 'admin' || ($user.permissions?.chat?.share ?? true))}
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						shareHandler();
-					}}
-				>
-					<ShareIcon className="size-3.5" strokeWidth="1.5" />
-					<div class="flex items-center">{$i18n.t('Share')}</div>
-				</button>
-			{/if}
-
-			{#if !readonly && ($user?.role === 'admin' || ($user.permissions?.chat?.export ?? true))}
-				<DropdownSub contentClass="select-none z-50">
-					<button
-						role="menuitem"
-						slot="trigger"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					>
-						<DownloadIcon className="size-3.5" strokeWidth="1.5" />
-						<div class="flex items-center">{$i18n.t('Download')}</div>
-					</button>
-
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-						on:click={() => {
-							downloadJSONExport();
-						}}
-					>
-						<div class="flex items-center line-clamp-1">{$i18n.t('Export chat (.json)')}</div>
-					</button>
-
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-						on:click={() => {
-							downloadTxt();
-						}}
-					>
-						<div class="flex items-center line-clamp-1">{$i18n.t('Plain text (.txt)')}</div>
-					</button>
-
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 select-none w-full"
-						on:click={() => {
-							downloadPdf();
-						}}
-					>
-						<div class="flex items-center line-clamp-1">{$i18n.t('PDF document (.pdf)')}</div>
-					</button>
-				</DropdownSub>
-			{/if}
-
-			<button
-				role="menuitem"
-				draggable="false"
-				class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-				on:click={() => {
-					renameHandler();
-				}}
-			>
-				<EditPencilIcon className="size-3.5" strokeWidth="1.5" />
-				<div class="flex items-center">{$i18n.t('Rename')}</div>
-			</button>
-
-			{#if $user?.role === 'admin' || ($user.permissions?.chat?.export ?? true)}
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						void copyChat();
-					}}
-				>
-					<ClipboardIcon className="size-3.5" strokeWidth="1.5" />
-					<div class="flex items-center">{$i18n.t('Copy')}</div>
-				</button>
-			{/if}
-
+	{#if open}
+		<div
+			role="menu"
+			class="absolute right-0 top-full z-50 mt-1 min-w-48 rounded-xl border border-gray-200 bg-white p-1 text-xs shadow-xl dark:border-gray-700 dark:bg-gray-900"
+		>
 			{#if !readonly}
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						markUnreadHandler();
-					}}
-				>
-					<ChatCheckIcon className="size-3.5" strokeWidth="1.5" />
-					<div class="flex items-center">{$i18n.t('Mark as unread')}</div>
+				<button type="button" role="menuitem" onclick={() => void handlePin()} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="pin" className="size-3.5" />
+					<span>{pinned ? $i18n.t('echo.shell.chat_menu.unpin') : $i18n.t('echo.shell.chat_menu.pin')}</span>
 				</button>
-
-				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
-
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						pinHandler();
-					}}
-				>
-					{#if pinned}
-						<PinSlashIcon className="size-3.5" strokeWidth="1.5" />
-						<div class="flex items-center">{$i18n.t('Unpin')}</div>
-					{:else}
-						<PinIcon className="size-3.5" strokeWidth="1.5" />
-						<div class="flex items-center">{$i18n.t('Pin')}</div>
-					{/if}
-				</button>
-
-				{#if $user?.role === 'admin' || ($user?.permissions?.chat?.import ?? true)}
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-						on:click={() => {
-							cloneChatHandler();
-						}}
-					>
-						<CopyIcon className="size-3.5" strokeWidth="1.5" />
-						<div class="flex items-center">{$i18n.t('Clone')}</div>
-					</button>
-				{/if}
-
-				{#if !readonly && chatId && !chatId.startsWith('local:')}
-					<button
-						role="menuitem"
-						draggable="false"
-						disabled={resuming}
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full disabled:opacity-60"
-						on:click={() => {
-							void resumeInNewChatHandler();
-						}}
-					>
-						{#if resuming}
-							<Spinner className="size-3.5" />
-						{:else}
-							<ArrowForwardIcon className="size-3.5" strokeWidth="1.5" />
-						{/if}
-						<div class="flex items-center">{$i18n.t('echo.chat_menu.resume_in_new_chat')}</div>
-					</button>
-				{/if}
-
-				{#if chatId && $folders.length > 0}
-					<DropdownSub contentClass="select-none z-50 max-h-52 overflow-y-auto scrollbar-hidden">
-						<button
-							role="menuitem"
-							slot="trigger"
-							draggable="false"
-							class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 select-none w-full"
-						>
-							<FolderIcon className="size-3.5" />
-							<div class="flex items-center">{$i18n.t('Move')}</div>
-						</button>
-
-						{#each $folders.sort((a, b) => b.updated_at - a.updated_at) as folder}
-							<button
-								role="menuitem"
-								draggable="false"
-								class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 overflow-hidden w-full"
-								on:click={() => {
-									moveChatHandler(chatId, folder.id);
-								}}
-							>
-								<div class="shrink-0">
-									<FolderIcon className="size-3.5" />
-								</div>
-
-								<div class="truncate">{folder?.name ?? 'Folder'}</div>
-							</button>
-						{/each}
-					</DropdownSub>
-				{/if}
-
-				{#if $visibleControls['chat.archive']}
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-						on:click={() => {
-							archiveChatHandler();
-						}}
-					>
-						<ArchiveBoxIcon className="size-3.5" strokeWidth="1.7" />
-						<div class="flex items-center">
-							{archived ? $i18n.t('Unarchive') : $i18n.t('Archive')}
-						</div>
-					</button>
-				{/if}
-
-				{#if $user?.role === 'admin' || ($user?.permissions?.chat?.delete ?? true)}
-					<button
-						role="menuitem"
-						draggable="false"
-						class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-						on:click={() => {
-							deleteHandler();
-						}}
-					>
-						<TrashIcon className="size-3.5" strokeWidth="1.5" />
-						<div class="flex items-center">{$i18n.t('Delete')}</div>
+				{#if onRename}
+					<button type="button" role="menuitem" onclick={() => { open = false; onRename(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+						<Icon name="edit" className="size-3.5" />
+						<span>{$i18n.t('echo.shell.chat_menu.rename')}</span>
 					</button>
 				{/if}
 			{/if}
 
 			{#if isPersistableChatId(chatId)}
-				<hr class="border-gray-50/30 dark:border-gray-800/30 mx-1 my-0.5" />
-
-				<button
-					role="menuitem"
-					draggable="false"
-					class="flex h-[1.6875rem] gap-2 items-center rounded-xl px-2 text-[0.8125rem] cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-900 w-full"
-					on:click={() => {
-						void copyChatId(chatId, (k, o) => $i18n.t(k, o));
-					}}
-				>
-					<HashtagIcon className="size-3.5 shrink-0" strokeWidth="1.5" />
-					<div class="flex items-center">{$i18n.t('echo.chat_menu.copy_id')}</div>
+				<button type="button" role="menuitem" onclick={() => void handleResume()} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="arrow-right" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.chat_menu.resume')}</span>
+				</button>
+				<button type="button" role="menuitem" onclick={() => { open = false; void copyChatId(chatId, (k, o) => $i18n.t(k, o)); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="copy" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.chat_menu.copy_id')}</span>
 				</button>
 			{/if}
-		</DropdownMenu>
-	</div>
-</Dropdown>
 
-<ConfirmDialog
-	bind:show={showIncompleteRagConfirm}
-	title={$i18n.t('echo.chat_menu.incomplete_rag_title')}
-	message={$i18n.t(
-		'echo.chat_menu.incomplete_rag_message',
-		{
-			CLONED: String(pendingResumeResult?.rag_report?.cloned ?? 0),
-			ELIGIBLE: String(pendingResumeResult?.rag_report?.eligible ?? 0),
-			CAUSE: pendingResumeResult?.rag_report?.error ?? $i18n.t('unknown')
-		}
-	)}
-	confirmLabel={$i18n.t('echo.chat_menu.open_new_chat')}
-	on:confirm={async () => {
-		const targetId = pendingResumeResult?.new_chat_id;
-		pendingResumeResult = null;
-		const token = typeof localStorage !== 'undefined' ? (localStorage.token ?? '') : '';
-		await refreshSidebar(token);
-		if (targetId) {
-			await goto(`/c/${targetId}`);
-		}
-	}}
-	on:cancel={async () => {
-		const title = pendingResumeResult?.title;
-		pendingResumeResult = null;
-		const token = typeof localStorage !== 'undefined' ? (localStorage.token ?? '') : '';
-		await refreshSidebar(token);
-		if (title) {
-			toast.info(
-				$i18n.t('echo.chat_menu.new_chat_available', {
-					TITLE: title
-				})
-			);
-		}
-	}}
-/>
+			{#if onClone}
+				<button type="button" role="menuitem" onclick={() => { open = false; onClone(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="clone" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.chat_menu.clone')}</span>
+				</button>
+			{/if}
+
+			{#if onShare}
+				<button type="button" role="menuitem" onclick={() => { open = false; onShare(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="share" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.chat_menu.share')}</span>
+				</button>
+			{/if}
+
+			{#if onMarkUnread}
+				<button type="button" role="menuitem" onclick={() => { open = false; onMarkUnread(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+					<Icon name="bell" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.chat_menu.mark_unread')}</span>
+				</button>
+			{/if}
+
+			<hr class="my-1 border-gray-200 dark:border-gray-800" />
+			<button type="button" role="menuitem" onclick={() => void exportJson()} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+				<Icon name="download" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.chat_menu.export_json')}</span>
+			</button>
+			<button type="button" role="menuitem" onclick={() => void exportTxt()} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+				<Icon name="download" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.chat_menu.export_txt')}</span>
+			</button>
+			<button type="button" role="menuitem" onclick={() => void exportPdf()} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+				<Icon name="download" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.chat_menu.export_pdf')}</span>
+			</button>
+
+			{#if !readonly}
+				<hr class="my-1 border-gray-200 dark:border-gray-800" />
+				{#if onArchive}
+					<button type="button" role="menuitem" onclick={() => { open = false; onArchive(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800">
+						<Icon name="archive" className="size-3.5" />
+						<span>{archived ? $i18n.t('echo.shell.chat_menu.unarchive') : $i18n.t('echo.shell.chat_menu.archive')}</span>
+					</button>
+				{/if}
+				{#if onDelete}
+					<button type="button" role="menuitem" onclick={() => { open = false; onDelete(); }} class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40">
+						<Icon name="trash" className="size-3.5" />
+						<span>{$i18n.t('echo.shell.chat_menu.delete')}</span>
+					</button>
+				{/if}
+			{/if}
+		</div>
+	{/if}
+</div>

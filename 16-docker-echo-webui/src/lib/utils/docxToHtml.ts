@@ -1,30 +1,30 @@
-const DOCX_STYLE_MAP = [
-	"p[style-name='Title'] => h1.docx-title:fresh",
-	"p[style-name='Subtitle'] => p.docx-subtitle:fresh",
-	"p[style-name='Caption'] => p.docx-caption:fresh",
-	"p[style-name='Quote'] => blockquote:fresh",
-	"p[style-name='Intense Quote'] => blockquote:fresh",
-	'r[style-name="Strong"] => strong',
-	'r[style-name="Emphasis"] => em',
-	'u => u',
-	'strike => s'
-];
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-export async function docxToHtml(arrayBuffer: ArrayBuffer): Promise<string> {
+import DOMPurify from 'dompurify';
+
+export interface DocxConversionResult {
+	html: string;
+	messages: string[];
+}
+
+export async function docxArrayBufferToHtml(arrayBuffer: ArrayBuffer): Promise<DocxConversionResult> {
 	const mammoth = await import('mammoth');
-	const convertImage = mammoth.images.imgElement(async (image) => ({
-		src: `data:${image.contentType};base64,${await image.readAsBase64String()}`
-	}));
-
-	const result = await mammoth.convertToHtml(
-		{ arrayBuffer },
-		{
-			convertImage,
-			ignoreEmptyParagraphs: false,
-			includeDefaultStyleMap: true,
-			styleMap: DOCX_STYLE_MAP
-		}
-	);
-
-	return result.value;
+	const convert = mammoth.convertToHtml ?? mammoth.default?.convertToHtml;
+	if (typeof convert !== 'function') {
+		throw new Error('mammoth convertToHtml unavailable');
+	}
+	const result = await convert({ arrayBuffer });
+	const rawHtml = typeof result?.value === 'string' ? result.value : '';
+	const html =
+		typeof window !== 'undefined'
+			? DOMPurify.sanitize(rawHtml, {
+					ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i
+				})
+			: rawHtml;
+	const messages = Array.isArray(result?.messages)
+		? result.messages.map((m: { message?: string }) => String(m?.message ?? '')).filter(Boolean)
+		: [];
+	return { html, messages };
 }

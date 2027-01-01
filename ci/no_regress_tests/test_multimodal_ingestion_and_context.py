@@ -123,14 +123,14 @@ def _make_fake_open_webui_and_sqlalchemy() -> dict[str, types.ModuleType]:
     mod_channels = types.ModuleType("open_webui.utils.channels")
     mod_channels.extract_mentions = lambda content: []
     mod_channels.replace_mentions = lambda content: content
-    mod_auth = types.ModuleType("open_webui.utils.auth")
+    mod_auth = types.ModuleType("echo_server.auth")
     mod_auth.get_verified_user = lambda: None
 
-    mod_echo = types.ModuleType("open_webui.echo")
+    mod_echo = types.ModuleType("echo_server.echo")
     mod_echo.__path__ = []
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
+    mod_runtime = types.ModuleType("echo_server.echo.runtime")
     mod_runtime.ensure_echo_sys_path = lambda: None
-    mod_http_utils = types.ModuleType("open_webui.echo.http_utils")
+    mod_http_utils = types.ModuleType("echo_server.echo.http_utils")
     mod_http_utils.resolve_api_lang = lambda *a, **kw: "fr"
 
     sa_mod = types.ModuleType("sqlalchemy")
@@ -152,10 +152,10 @@ def _make_fake_open_webui_and_sqlalchemy() -> dict[str, types.ModuleType]:
         "open_webui.tasks": mod_tasks,
         "open_webui.utils": mod_utils,
         "open_webui.utils.channels": mod_channels,
-        "open_webui.utils.auth": mod_auth,
-        "open_webui.echo": mod_echo,
-        "open_webui.echo.runtime": mod_runtime,
-        "open_webui.echo.http_utils": mod_http_utils,
+        "echo_server.auth": mod_auth,
+        "echo_server.echo": mod_echo,
+        "echo_server.echo.runtime": mod_runtime,
+        "echo_server.echo.http_utils": mod_http_utils,
         "sqlalchemy": sa_mod,
         "sqlalchemy.orm": sa_orm,
         "sqlalchemy.orm.attributes": sa_orm_attrs,
@@ -567,8 +567,8 @@ class TestImageContextInjection(unittest.IsolatedAsyncioTestCase):
         stubs = _make_fake_open_webui_and_sqlalchemy()
         with mock.patch.dict(sys.modules, stubs):
             svc = _load_module(
-                "open_webui.echo.channels_service",
-                ECHO_UI_BACKEND / "open_webui" / "echo" / "channels_service.py",
+                "echo_server.echo.channels_service",
+                ECHO_UI_BACKEND / "echo_server" / "echo" / "channels_service.py",
             )
             files_payload = [
                 {

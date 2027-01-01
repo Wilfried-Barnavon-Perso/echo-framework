@@ -72,26 +72,26 @@ def _load_vault_router_module(user_id: str = "u_e2e_user"):
 
     owui_pkg = types.ModuleType("open_webui")
     utils_pkg = types.ModuleType("open_webui.utils")
-    auth_stub = types.ModuleType("open_webui.utils.auth")
+    auth_stub = types.ModuleType("echo_server.auth")
     auth_stub.get_verified_user = _get_user
 
-    echo_pkg = types.ModuleType("open_webui.echo")
-    bridge_stub = types.ModuleType("open_webui.echo.identity_bridge")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    bridge_stub = types.ModuleType("echo_server.echo.identity_bridge")
     bridge_stub.ensure_user_identity_db = lambda uid, email="", name="": None
 
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     mod = _load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "vault.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "vault.py",
         {
             "open_webui": owui_pkg,
             "open_webui.utils": utils_pkg,
-            "open_webui.utils.auth": auth_stub,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.identity_bridge": bridge_stub,
-            "open_webui.echo.runtime": runtime_stub,
+            "echo_server.auth": auth_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.identity_bridge": bridge_stub,
+            "echo_server.echo.runtime": runtime_stub,
         },
     )
     mod._e2e_user_id = user_id

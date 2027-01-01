@@ -1,176 +1,97 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { getUserPreview } from '$lib/apis/users';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import { getUserPreviewByAdmin, type AdminUserPreview } from '$lib/apis/admin';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	export let show = false;
-	export let userId: string = '';
-	export let userName: string = '';
+	let {
+		show = $bindable(false),
+		userId = '',
+		userName = ''
+	}: {
+		show?: boolean;
+		userId?: string;
+		userName?: string;
+	} = $props();
 
-	let loading = true;
-	let preview: any = null;
-	let error: string = '';
+	let preview = $state<AdminUserPreview | null>(null);
+	let loading = $state(false);
 
-	$: if (show && userId) {
-		loadPreview();
-	}
-
-	const loadPreview = async () => {
+	$effect(() => {
+		if (!show || !userId) return;
 		loading = true;
-		error = '';
-		try {
-			preview = await getUserPreview(localStorage.token, userId);
-		} catch (e) {
-			error = String(e);
-		} finally {
-			loading = false;
-		}
-	};
+		const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+		void getUserPreviewByAdmin(token, userId)
+			.then((res) => {
+				preview = res;
+			})
+			.catch(() => {
+				preview = null;
+			})
+			.finally(() => {
+				loading = false;
+			});
+	});
 </script>
 
-<Modal ariaLabel={$i18n.t('User Preview')} size="md" bind:show>
-	<div>
-		<div class=" flex justify-between dark:text-gray-100 px-4 pt-3 mb-1">
-			<div class=" text-sm font-medium self-center min-w-0 truncate">
-				{$i18n.t('User Preview')}
-				{#if userName}
-					<span class="text-sm font-normal text-gray-500 ml-1">{userName}</span>
+{#if show}
+	<div class="fixed inset-0 z-[160] flex items-center justify-center bg-black/55 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			class="flex max-h-[80dvh] w-full max-w-xl flex-col rounded-2xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-3 flex items-center justify-between gap-2">
+				<h2 class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{$i18n.t('echo.admin.user_preview_title', { defaultValue: 'Accès ressources' })} — {userName || userId}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.shell.common.dismiss', { defaultValue: 'Fermer' })}
+					onclick={() => (show = false)}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+				>
+					<Icon name="x" className="size-4" />
+				</button>
+			</div>
+
+			<div class="min-h-0 flex-1 space-y-3 overflow-y-auto text-xs">
+				{#if loading}
+					<p class="py-6 text-center text-gray-500">{$i18n.t('echo.shell.common.loading', { defaultValue: 'Chargement…' })}</p>
+				{:else if !preview}
+					<p class="py-6 text-center text-gray-500">{$i18n.t('echo.admin.user_preview_empty', { defaultValue: 'Aperçu indisponible.' })}</p>
+				{:else}
+					{#each [
+						{ label: $i18n.t('echo.admin.preview_models', { defaultValue: 'Modèles' }), data: preview.models },
+						{ label: $i18n.t('echo.admin.preview_knowledge', { defaultValue: 'Bases de connaissances' }), data: preview.knowledge },
+						{ label: $i18n.t('echo.admin.preview_tools', { defaultValue: 'Outils' }), data: preview.tools }
+					] as block (block.label)}
+						<section class="rounded-xl border border-gray-200/80 p-3 dark:border-gray-800">
+							<div class="mb-1.5 flex items-center justify-between font-semibold">
+								<span>{block.label}</span>
+								<span class="font-mono text-[11px] text-gray-500">
+									{block.data?.items.length ?? 0} / {block.data?.total ?? 0}
+								</span>
+							</div>
+							{#if (block.data?.items.length ?? 0) === 0}
+								<p class="text-[11px] text-gray-400">—</p>
+							{:else}
+								<div class="flex flex-wrap gap-1.5">
+									{#each block.data?.items ?? [] as entry (entry.id)}
+										<span class="rounded-md bg-gray-100 px-2 py-0.5 text-[11px] dark:bg-gray-800">
+											{entry.name || entry.id}
+										</span>
+									{/each}
+								</div>
+							{/if}
+						</section>
+					{/each}
 				{/if}
 			</div>
-			<button
-				aria-label={$i18n.t('Close')}
-				class="self-center flex-shrink-0"
-				on:click={() => {
-					show = false;
-				}}
-			>
-				<XMark className={'size-4'} />
-			</button>
-		</div>
-
-		<div class="flex flex-col w-full px-5 pb-4">
-			{#if loading}
-				<div class="flex justify-center items-center py-8">
-					<Spinner className="size-5" />
-				</div>
-			{:else if error}
-				<div class="text-red-500 text-xs text-center py-4">{error}</div>
-			{:else if preview}
-				<div class="space-y-2">
-					{#if preview.groups.length > 0}
-						<div>
-							<div class=" mb-2 text-sm font-normal">{$i18n.t('Groups')}</div>
-							<div class="flex flex-col w-full">
-								{#each preview.groups as group}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs font-normal">{group.name}</div>
-									</div>
-								{/each}
-							</div>
-						</div>
-
-						<hr class="border-gray-50 dark:border-gray-850/30 my-1" />
-					{/if}
-
-					<div>
-						<div class=" mb-2 text-sm font-normal">{$i18n.t('Models')}</div>
-						<div class="flex flex-col w-full">
-							{#if preview.models.items.length === 0}
-								<div class="flex w-full justify-between my-1">
-									<div class=" self-center text-xs text-gray-500">
-										{$i18n.t('No models accessible')}
-									</div>
-								</div>
-							{:else}
-								{#each preview.models.items as model}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs font-normal">{model.name}</div>
-									</div>
-								{/each}
-
-								{#if preview.models.total > preview.models.items.length}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs text-gray-500">
-											{$i18n.t('{{count}} of {{total}} accessible', {
-												count: preview.models.items.length,
-												total: preview.models.total
-											})}
-										</div>
-									</div>
-								{/if}
-							{/if}
-						</div>
-					</div>
-
-					<hr class="border-gray-50 dark:border-gray-850/30 my-1" />
-
-					<div>
-						<div class=" mb-2 text-sm font-normal">{$i18n.t('Knowledge')}</div>
-						<div class="flex flex-col w-full">
-							{#if preview.knowledge.items.length === 0}
-								<div class="flex w-full justify-between my-1">
-									<div class=" self-center text-xs text-gray-500">
-										{$i18n.t('No knowledge bases accessible')}
-									</div>
-								</div>
-							{:else}
-								{#each preview.knowledge.items as kb}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs font-normal">{kb.name}</div>
-									</div>
-								{/each}
-
-								{#if preview.knowledge.total > preview.knowledge.items.length}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs text-gray-500">
-											{$i18n.t('{{count}} of {{total}} accessible', {
-												count: preview.knowledge.items.length,
-												total: preview.knowledge.total
-											})}
-										</div>
-									</div>
-								{/if}
-							{/if}
-						</div>
-					</div>
-
-					<hr class="border-gray-50 dark:border-gray-850/30 my-1" />
-
-					<div>
-						<div class=" mb-2 text-sm font-normal">{$i18n.t('Tools')}</div>
-						<div class="flex flex-col w-full">
-							{#if preview.tools.items.length === 0}
-								<div class="flex w-full justify-between my-1">
-									<div class=" self-center text-xs text-gray-500">
-										{$i18n.t('No tools accessible')}
-									</div>
-								</div>
-							{:else}
-								{#each preview.tools.items as tool}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs font-normal">{tool.name}</div>
-									</div>
-								{/each}
-
-								{#if preview.tools.total > preview.tools.items.length}
-									<div class="flex w-full justify-between my-1">
-										<div class=" self-center text-xs text-gray-500">
-											{$i18n.t('{{count}} of {{total}} accessible', {
-												count: preview.tools.items.length,
-												total: preview.tools.total
-											})}
-										</div>
-									</div>
-								{/if}
-							{/if}
-						</div>
-					</div>
-				</div>
-			{/if}
 		</div>
 	</div>
-</Modal>
+{/if}

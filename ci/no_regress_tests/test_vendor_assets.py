@@ -432,22 +432,24 @@ class TestAssetsFastAPIRouter(unittest.TestCase):
             REPO_ROOT
             / "16-docker-echo-webui"
             / "backend"
-            / "open_webui"
+            / "echo_server"
             / "echo"
             / "routers"
             / "assets.py"
         )
-        pkg_owui = types.ModuleType("open_webui")
-        pkg_echo = types.ModuleType("open_webui.echo")
-        mod_runtime = types.ModuleType("open_webui.echo.runtime")
+        pkg_es = types.ModuleType("echo_server")
+        pkg_es.__path__ = []  # type: ignore[attr-defined]
+        pkg_echo = types.ModuleType("echo_server.echo")
+        pkg_echo.__path__ = []  # type: ignore[attr-defined]
+        mod_runtime = types.ModuleType("echo_server.echo.runtime")
         mod_runtime.ensure_echo_sys_path = lambda: None
 
         with mock.patch.dict(
             sys.modules,
             {
-                "open_webui": pkg_owui,
-                "open_webui.echo": pkg_echo,
-                "open_webui.echo.runtime": mod_runtime,
+                "echo_server": pkg_es,
+                "echo_server.echo": pkg_echo,
+                "echo_server.echo.runtime": mod_runtime,
             },
         ):
             spec = importlib.util.spec_from_file_location("echo_test_assets_router", router_path)
@@ -547,7 +549,7 @@ class TestStaticCrossCuttingIntegration(unittest.TestCase):
             / "common"
             / "FullHeightIframe.svelte"
         ).read_text(encoding="utf-8")
-        self.assertIn("resolveEchoAssetsOrigin", iframe_src)
+        self.assertIn("rewriteAssetOrigin", iframe_src)
         self.assertNotIn("allow-same-origin", iframe_src)
 
         browser_src = (REPO_ROOT / "22-docker-browser-worker" / "browser_api.py").read_text(

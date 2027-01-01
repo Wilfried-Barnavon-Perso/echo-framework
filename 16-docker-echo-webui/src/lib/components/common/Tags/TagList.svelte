@@ -1,21 +1,22 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { createEventDispatcher } from 'svelte';
-	import { getContext } from 'svelte';
-	const i18n = getContext('i18n');
-
 	import TagItem from './TagItem.svelte';
-	const dispatch = createEventDispatcher();
 
-	export let tags = [];
-	export let disabled = false;
+	let {
+		tags = [],
+		removable = true,
+		onRemove
+	}: {
+		tags?: Array<{ name: string }>;
+		removable?: boolean;
+		onRemove?: (name: string) => void;
+	} = $props();
 </script>
 
-{#each tags as tag}
-	<TagItem
-		{tag}
-		{disabled}
-		onDelete={() => {
-			dispatch('delete', tag.name);
-		}}
-	/>
-{/each}
+{#if tags.length > 0}
+	<div class="flex flex-wrap items-center gap-1">
+		{#each tags as tag (tag.name)}
+			<TagItem name={tag.name} {removable} {onRemove} />
+		{/each}
+	</div>
+{/if}

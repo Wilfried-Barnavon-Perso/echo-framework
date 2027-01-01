@@ -1,63 +1,99 @@
-<script lang="ts" context="module">
-	import type { renderToString as katexRenderToString } from 'katex';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { toast } from 'svelte-sonner';
+	import i18n from '$lib/i18n';
+	import { copyToClipboard } from '$lib/utils';
 
-	// Module-level singleton: load katex once, share across all KatexRenderer instances
-	let katexRenderer: Promise<typeof katexRenderToString> | null = null;
-	function getKatexRenderer(): Promise<typeof katexRenderToString> {
-		if (!katexRenderer) {
-			katexRenderer = Promise.all([
+	type RenderFn = typeof import('katex').renderToString;
+
+	let katexPromise: Promise<RenderFn> | null = null;
+	function loadKatex(): Promise<RenderFn> {
+		if (!katexPromise) {
+			katexPromise = Promise.all([
 				import('katex'),
+				// @ts-expect-error katex/contrib/mhchem ne fournit pas de fichier .d.ts
 				import('katex/contrib/mhchem'),
 				import('katex/dist/katex.min.css')
-			]).then(([katex]) => katex.renderToString);
+			]).then(([mod]) => mod.renderToString);
 		}
-		return katexRenderer;
+		return katexPromise;
 	}
-</script>
 
-<script lang="ts">
-	import { onMount, getContext } from 'svelte';
-	import { copyToClipboard } from '$lib/utils';
-	import { toast } from 'svelte-sonner';
+	function escapeHtml(raw: string): string {
+		return raw
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;');
+	}
 
-	const i18n = getContext('i18n');
+	let {
+		content = '',
+		displayMode = false
+	}: {
+		content?: string;
+		displayMode?: boolean;
+	} = $props();
 
-	export let content: string;
-	export let displayMode: boolean = false;
+	let renderToString: RenderFn | null = $state(null);
 
-	let renderToString: typeof katexRenderToString | null = null;
-
-	onMount(async () => {
-		renderToString = await getKatexRenderer();
+	onMount(() => {
+		void loadKatex().then((fn) => {
+			renderToString = fn;
+		});
 	});
 
-	// Cache rendered HTML — only re-compute when content, displayMode, or renderToString changes,
-	// not on every parent re-render during streaming
-	let renderedHTML: string = '';
-	$: if (renderToString) {
+	const renderedHtml = $derived.by(() => {
+		if (!renderToString) return escapeHtml(content);
 		try {
-			renderedHTML = renderToString(content, { displayMode, throwOnError: false });
-		} catch {
-			// throwOnError only suppresses ParseError; RangeError on deep nesting escapes, so escape the fallback (never {@html} raw source)
-			renderedHTML = content
-				.replaceAll('&', '&amp;')
-				.replaceAll('<', '&lt;')
-				.replaceAll('>', '&gt;');
+			return renderToString(content, { displayMode, throwOnError: false });
+		} catch (err) {
+			if (err instanceof RangeError) {
+				return `<code class="text-xs">${escapeHtml(content)}</code>`;
+			}
+			return `<code class="text-xs text-red-600 dark:text-red-400">${escapeHtml(content)}</code>`;
+		}
+	});
+
+	async function handleCopy(): Promise<void> {
+		const ok = await copyToClipboard(content);
+		if (ok) {
+			toast.success($i18n.t('echo.markdown.katex_copied', { defaultValue: 'LaTeX copié' }));
 		}
 	}
 </script>
 
-{#if renderToString && renderedHTML}
-	<!-- svelte-ignore a11y-click-events-have-key-events -->
-	<!-- svelte-ignore a11y-no-static-element-interactions -->
-	<svelte:element
-		this={displayMode ? 'div' : 'span'}
-		class="cursor-pointer"
-		on:click={() => {
-			copyToClipboard(content);
-			toast.success($i18n.t('Copied to clipboard'));
+{#if displayMode}
+	<div
+		class="my-2 cursor-pointer overflow-x-auto rounded px-2 py-1 text-center hover:bg-gray-100/70 dark:hover:bg-gray-800/50"
+		role="button"
+		tabindex="0"
+		title={$i18n.t('echo.markdown.copy_latex', { defaultValue: 'Cliquer pour copier le LaTeX' })}
+		onclick={handleCopy}
+		onkeydown={(e) => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				void handleCopy();
+			}
 		}}
 	>
-		{@html renderedHTML}
-	</svelte:element>
+		{@html renderedHtml}
+	</div>
+{:else}
+	<span
+		class="cursor-pointer rounded px-0.5 hover:bg-gray-100/70 dark:hover:bg-gray-800/50"
+		role="button"
+		tabindex="0"
+		title={$i18n.t('echo.markdown.copy_latex', { defaultValue: 'Cliquer pour copier le LaTeX' })}
+		onclick={handleCopy}
+		onkeydown={(e) => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				void handleCopy();
+			}
+		}}
+	>
+		{@html renderedHtml}
+	</span>
 {/if}

@@ -422,31 +422,31 @@ class TestPantheonRouterHelpers(unittest.TestCase):
     @staticmethod
     def _load_router_modules() -> tuple[types.ModuleType, types.ModuleType]:
         owui_pkg = types.ModuleType("open_webui")
-        echo_pkg = types.ModuleType("open_webui.echo")
-        routers_pkg = types.ModuleType("open_webui.echo.routers")
-        routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
+        echo_pkg = types.ModuleType("echo_server.echo")
+        routers_pkg = types.ModuleType("echo_server.echo.routers")
+        routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
 
-        http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+        http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
         http_utils_mod.get_echo_verified_user = lambda: None
         http_utils_mod.resolve_api_lang = lambda *_a, **_kw: "fr"
 
-        runtime_mod = types.ModuleType("open_webui.echo.runtime")
+        runtime_mod = types.ModuleType("echo_server.echo.runtime")
         runtime_mod.ensure_echo_sys_path = lambda: None
 
-        identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+        identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
         identity_mod.ensure_user_identity_db = lambda *_a, **_kw: None
 
         stubs = {
             "open_webui": owui_pkg,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.routers": routers_pkg,
-            "open_webui.echo.http_utils": http_utils_mod,
-            "open_webui.echo.runtime": runtime_mod,
-            "open_webui.echo.identity_bridge": identity_mod,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.routers": routers_pkg,
+            "echo_server.echo.http_utils": http_utils_mod,
+            "echo_server.echo.runtime": runtime_mod,
+            "echo_server.echo.identity_bridge": identity_mod,
         }
-        routers_dir = BACKEND_DIR / "open_webui" / "echo" / "routers"
+        routers_dir = BACKEND_DIR / "echo_server" / "echo" / "routers"
         helpers_spec = importlib.util.spec_from_file_location(
-            "open_webui.echo.routers._engine_auth_helpers",
+            "echo_server.echo.routers._engine_auth_helpers",
             str(routers_dir / "_engine_auth_helpers.py"),
         )
         assert helpers_spec and helpers_spec.loader
@@ -458,7 +458,7 @@ class TestPantheonRouterHelpers(unittest.TestCase):
         assert admin_spec and admin_spec.loader
         admin_mod = importlib.util.module_from_spec(admin_spec)
         with mock.patch.dict(sys.modules, stubs):
-            sys.modules["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+            sys.modules["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
             helpers_spec.loader.exec_module(helpers_mod)
             sys.modules["test_pantheon_models_admin"] = admin_mod
             admin_spec.loader.exec_module(admin_mod)
@@ -506,31 +506,31 @@ class TestPantheonRouterHelpers(unittest.TestCase):
     @staticmethod
     def _load_llm_auth_router() -> types.ModuleType:
         owui_pkg = types.ModuleType("open_webui")
-        echo_pkg = types.ModuleType("open_webui.echo")
-        routers_pkg = types.ModuleType("open_webui.echo.routers")
-        routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
+        echo_pkg = types.ModuleType("echo_server.echo")
+        routers_pkg = types.ModuleType("echo_server.echo.routers")
+        routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
 
-        http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+        http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
         http_utils_mod.get_echo_verified_user = lambda: None
         http_utils_mod.resolve_api_lang = lambda *_a, **_kw: "fr"
 
-        runtime_mod = types.ModuleType("open_webui.echo.runtime")
+        runtime_mod = types.ModuleType("echo_server.echo.runtime")
         runtime_mod.ensure_echo_sys_path = lambda: None
 
-        identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+        identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
         identity_mod.ensure_user_identity_db = lambda *_a, **_kw: None
 
         stubs = {
             "open_webui": owui_pkg,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.routers": routers_pkg,
-            "open_webui.echo.http_utils": http_utils_mod,
-            "open_webui.echo.runtime": runtime_mod,
-            "open_webui.echo.identity_bridge": identity_mod,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.routers": routers_pkg,
+            "echo_server.echo.http_utils": http_utils_mod,
+            "echo_server.echo.runtime": runtime_mod,
+            "echo_server.echo.identity_bridge": identity_mod,
         }
-        routers_dir = BACKEND_DIR / "open_webui" / "echo" / "routers"
+        routers_dir = BACKEND_DIR / "echo_server" / "echo" / "routers"
         helpers_spec = importlib.util.spec_from_file_location(
-            "open_webui.echo.routers._engine_auth_helpers",
+            "echo_server.echo.routers._engine_auth_helpers",
             str(routers_dir / "_engine_auth_helpers.py"),
         )
         assert helpers_spec and helpers_spec.loader
@@ -542,7 +542,7 @@ class TestPantheonRouterHelpers(unittest.TestCase):
         assert llm_auth_spec and llm_auth_spec.loader
         llm_auth_mod = importlib.util.module_from_spec(llm_auth_spec)
         with mock.patch.dict(sys.modules, stubs):
-            sys.modules["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+            sys.modules["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
             helpers_spec.loader.exec_module(helpers_mod)
             sys.modules["test_pantheon_llm_auth"] = llm_auth_mod
             llm_auth_spec.loader.exec_module(llm_auth_mod)

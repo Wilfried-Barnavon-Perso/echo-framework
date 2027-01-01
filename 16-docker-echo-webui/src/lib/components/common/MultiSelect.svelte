@@ -1,173 +1,68 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { tick, createEventDispatcher } from 'svelte';
-	import { flyAndScale } from '$lib/utils/transitions';
-	import { mobile } from '$lib/stores';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
+	interface MultiSelectOption {
+		value: string;
+		label: string;
+	}
 
-	const dispatch = createEventDispatcher();
+	let {
+		options = [],
+		selected = $bindable<string[]>([]),
+		placeholder = '',
+		onchange
+	}: {
+		options?: MultiSelectOption[];
+		selected?: string[];
+		placeholder?: string;
+		onchange?: (next: string[]) => void;
+	} = $props();
 
-	export let value: string[] = [];
-	export let options: ({ label?: string; value: string } | string)[] = [];
-	export let placeholder = '';
-	export let className = '';
+	let open = $state(false);
 
-	let open = false;
-	let triggerEl;
-	let contentEl;
-
-	$: items = options.map((option) =>
-		typeof option === 'object' && option !== null
-			? { value: option.value, label: option.label ?? option.value }
-			: { value: option, label: option }
-	);
-
-	$: selectedValues = Array.isArray(value) ? value : [];
-	$: selectedLabels = items
-		.filter((item) => selectedValues.includes(item.value))
-		.map((item) => item.label);
-
-	const toggleItem = (itemValue) => {
-		const current = Array.isArray(value) ? value : [];
-		value = current.includes(itemValue)
-			? current.filter((v) => v !== itemValue)
-			: [...current, itemValue];
-		dispatch('change');
+	const toggle = (val: string) => {
+		const next = selected.includes(val)
+			? selected.filter((item) => item !== val)
+			: [...selected, val];
+		selected = next;
+		onchange?.(next);
 	};
 
-	/** Svelte action: moves the node to document.body (portal) */
-	function portal(node) {
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				if (node.parentNode) {
-					node.parentNode.removeChild(node);
-				}
-			}
-		};
-	}
-
-	function positionContent() {
-		if (!triggerEl || !contentEl) return;
-		const rect = triggerEl.getBoundingClientRect();
-
-		contentEl.style.position = 'fixed';
-		contentEl.style.zIndex = '9999';
-		contentEl.style.top = `${rect.bottom + 4}px`;
-		contentEl.style.left = `${rect.left}px`;
-		contentEl.style.minWidth = `${rect.width}px`;
-	}
-
-	async function toggleOpen(focusContent = false) {
-		open = !open;
-		if (open) {
-			await tick();
-			positionContent();
-			if (focusContent) {
-				contentEl?.querySelector<HTMLElement>('button')?.focus();
-			}
-		}
-	}
-
-	function handleTriggerKeydown(event) {
-		if (event.target === triggerEl && (event.key === 'Enter' || event.key === ' ')) {
-			event.preventDefault();
-			toggleOpen(true);
-		}
-	}
-
-	function handleWindowClick(event) {
-		if (!open) return;
-		if (triggerEl?.contains(event.target)) return;
-		if (contentEl?.contains(event.target)) return;
-		open = false;
-	}
-
-	function handleKeydown(event) {
-		if (event.key === 'Escape' && open) {
-			const restoreFocus = contentEl?.contains(document.activeElement);
-			open = false;
-			if (restoreFocus) triggerEl?.focus();
-		}
-	}
+	const summary = $derived(
+		selected.length === 0
+			? placeholder
+			: options
+					.filter((opt) => selected.includes(opt.value))
+					.map((opt) => opt.label)
+					.join(', ')
+	);
 </script>
 
-<svelte:window
-	on:click={handleWindowClick}
-	on:keydown={handleKeydown}
-	on:scroll|capture={positionContent}
-	on:resize={positionContent}
-/>
-
-<button
-	bind:this={triggerEl}
-	class="focus-ring {className}"
-	aria-label={placeholder}
-	type="button"
-	aria-expanded={open}
-	on:click={() => toggleOpen(!$mobile)}
-	on:keydown={handleTriggerKeydown}
->
-	<div class="flex w-full items-center justify-between gap-2">
-		<span class="truncate text-left {selectedLabels.length ? '' : 'text-gray-500'}">
-			{selectedLabels.length ? selectedLabels.join(', ') : placeholder}
-		</span>
-
-		<ChevronDown className="size-3 shrink-0" strokeWidth="2.5" />
-	</div>
-</button>
-
-{#if open}
-	<div use:portal bind:this={contentEl} transition:flyAndScale>
-		<div
-			class="rounded-2xl min-w-[10.625rem] max-h-72 overflow-y-auto p-1 border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-850 dark:text-white shadow-lg"
-			role="listbox"
-			aria-multiselectable="true"
-			aria-label={placeholder}
-		>
-			{#each items as item}
+<div class="relative">
+	<button
+		type="button"
+		onclick={() => (open = !open)}
+		class="flex w-full items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:hover:bg-gray-800"
+	>
+		<span class="truncate {selected.length === 0 ? 'text-gray-400' : ''}">{summary}</span>
+		<Icon name="chevron-down" className="size-3.5 shrink-0 text-gray-400" />
+	</button>
+	{#if open}
+		<div class="absolute z-40 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg dark:border-gray-700 dark:bg-gray-900">
+			{#each options as opt (opt.value)}
+				{@const active = selected.includes(opt.value)}
 				<button
-					class="focus-ring flex w-full gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
 					type="button"
-					role="option"
-					aria-selected={selectedValues.includes(item.value)}
-					on:click={() => toggleItem(item.value)}
+					onclick={() => toggle(opt.value)}
+					class="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-					<div
-						class="size-3.5 shrink-0 rounded-sm flex items-center justify-center outline -outline-offset-1 outline-[1.5px] {selectedValues.includes(
-							item.value
-						)
-							? 'bg-black outline-black text-white'
-							: 'outline-gray-200 dark:outline-gray-600'}"
-					>
-						{#if selectedValues.includes(item.value)}
-							<svg
-								class="size-3"
-								aria-hidden="true"
-								xmlns="http://www.w3.org/2000/svg"
-								fill="none"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke="currentColor"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="3"
-									d="m5 12 4.7 4.5 9.3-9"
-								/>
-							</svg>
-						{/if}
-					</div>
-
-					<span
-						class="truncate {selectedValues.includes(item.value)
-							? ''
-							: 'text-gray-500 dark:text-gray-400'}"
-					>
-						{item.label}
-					</span>
+					<span class="truncate">{opt.label}</span>
+					{#if active}
+						<Icon name="check" className="size-3.5 text-emerald-500" />
+					{/if}
 				</button>
 			{/each}
 		</div>
-	</div>
-{/if}
+	{/if}
+</div>

@@ -1,5 +1,6 @@
-<script>
-	import Prompts from '$lib/components/workspace/Prompts.svelte';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import PromptEditor from '$lib/components/workspace/PromptEditor.svelte';
 </script>
 
-<Prompts showCreateOnMount={true} createModalCloseHref="/workspace/prompts" />
+<PromptEditor promptId={null} />

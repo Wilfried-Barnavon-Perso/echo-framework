@@ -1,23 +1,30 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
-	import type { Writable } from 'svelte/store';
-	import type { i18n as i18nType } from 'i18next';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import LockClosed from '$lib/components/icons/LockClosed.svelte';
-
-	const i18n = getContext<Writable<i18nType>>('i18n');
-
-	export let className = '';
-	export let disabled = false;
-	export let label = '';
+	let {
+		label = '',
+		shared = false,
+		disabled = false,
+		className = '',
+		onclick
+	}: {
+		label?: string;
+		shared?: boolean;
+		disabled?: boolean;
+		className?: string;
+		onclick?: (event: MouseEvent) => void;
+	} = $props();
 </script>
 
 <button
 	type="button"
-	class="focus-ring flex shrink-0 items-center gap-1 rounded-lg bg-gray-50 px-2 py-1 text-xs font-normal text-gray-900 transition ring-1 ring-inset ring-gray-200 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-850 dark:text-gray-100 dark:ring-gray-800 dark:hover:bg-gray-800 {className}"
 	{disabled}
-	on:click
+	onclick={(e) => onclick?.(e)}
+	class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 {shared
+		? 'border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300'
+		: 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800'} {className}"
 >
-	<LockClosed strokeWidth="2.5" className="size-3 shrink-0" />
-	<span class="shrink-0">{label || $i18n.t('Access')}</span>
+	<Icon name="share" className="size-3.5" />
+	<span>{label}</span>
 </button>

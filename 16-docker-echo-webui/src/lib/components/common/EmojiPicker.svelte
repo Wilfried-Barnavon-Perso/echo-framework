@@ -1,233 +1,90 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import VirtualList from '@sveltejs/svelte-virtual-list';
+	import groupsRaw from '$lib/emoji-groups.json';
+	import shortCodesRaw from '$lib/emoji-shortcodes.json';
 
-	import { getContext } from 'svelte';
+	const GROUPS = groupsRaw as Record<string, string[]>;
+	const SHORTCODES = shortCodesRaw as Record<string, string | string[]>;
 
-	import { WEBUI_BASE_URL } from '$lib/constants';
+	const shortcodeLabel = (hex: string): string => {
+		const entry = SHORTCODES[hex];
+		if (!entry) return hex;
+		return Array.isArray(entry) ? entry.join(', ') : entry;
+	};
 
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Search from '$lib/components/icons/Search.svelte';
+	let {
+		searchPlaceholder = '',
+		onSelect
+	}: {
+		searchPlaceholder?: string;
+		onSelect?: (shortCode: string, emoji: string) => void;
+	} = $props();
 
-	import emojiGroups from '$lib/emoji-groups.json';
-	import emojiShortCodes from '$lib/emoji-shortcodes.json';
+	let query = $state('');
+	let activeGroup = $state(Object.keys(GROUPS)[0] ?? '');
 
-	import { settings } from '$lib/stores';
-	import { updateUserSettings } from '$lib/apis/users';
+	const toEmoji = (hex: string): string => {
+		try {
+			return String.fromCodePoint(...hex.split('-').map((p) => Number.parseInt(p, 16)));
+		} catch {
+			return hex;
+		}
+	};
 
-	const i18n = getContext('i18n');
-
-	export let onClose = () => {};
-	export let onSubmit = (name) => {};
-	export let side = 'top';
-	export let align = 'start';
-	export let user = null;
-	export let selected = null;
-
-	const MAX_RECENT = 30;
-
-	let show = false;
-	let emojis = emojiShortCodes;
-	let search = '';
-	let flattenedEmojis = [];
-	let emojiRows = [];
-
-	let saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-	$: recentEmojiNames = ($settings?.recentEmojis ?? [])
-		.filter((name) => emojiShortCodes[name])
-		.slice(0, MAX_RECENT);
-
-	function saveRecentEmoji(emojiName: string) {
-		// Remove if already present, then prepend
-		const updated = [emojiName, ...recentEmojiNames.filter((n) => n !== emojiName)].slice(
-			0,
-			MAX_RECENT
-		);
-
-		// Update store immediately (reactive UI)
-		settings.set({ ...$settings, recentEmojis: updated });
-
-		// Debounce backend save (avoid API spam on rapid picks)
-		if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
-		saveDebounceTimer = setTimeout(async () => {
-			await updateUserSettings(localStorage.token, { ui: { recentEmojis: updated } });
-		}, 1000);
-	}
-
-	// Reactive statement to filter the emojis based on search query
-	$: {
-		if (search) {
-			emojis = Object.keys(emojiShortCodes).reduce((acc, key) => {
-				if (key.includes(search.toLowerCase())) {
-					acc[key] = emojiShortCodes[key];
-				} else {
-					if (Array.isArray(emojiShortCodes[key])) {
-						const filtered = emojiShortCodes[key].filter((emoji) =>
-							emoji.includes(search.toLowerCase())
-						);
-						if (filtered.length) {
-							acc[key] = filtered;
-						}
-					} else {
-						if (emojiShortCodes[key].includes(search.toLowerCase())) {
-							acc[key] = emojiShortCodes[key];
-						}
-					}
+	const visibleHexes = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		if (!q) {
+			return (GROUPS[activeGroup] ?? []).slice(0, 96);
+		}
+		const matches: string[] = [];
+		for (const list of Object.values(GROUPS)) {
+			for (const hex of list) {
+				const name = shortcodeLabel(hex).toLowerCase();
+				if (name.includes(q) || hex.toLowerCase().includes(q)) {
+					matches.push(hex);
+					if (matches.length >= 96) return matches;
 				}
-				return acc;
-			}, {});
-		} else {
-			emojis = emojiShortCodes;
-		}
-	}
-	// Flatten emoji groups and group them into rows of 9 for virtual scrolling
-	$: {
-		flattenedEmojis = [];
-
-		// Add "Recently Used" group first (only when not searching)
-		if (!search && recentEmojiNames.length > 0) {
-			flattenedEmojis.push({ type: 'group', label: $i18n.t('Recently Used') });
-			flattenedEmojis.push(
-				...recentEmojiNames.map((emoji) => ({
-					type: 'emoji',
-					name: emoji,
-					shortCodes:
-						typeof emojiShortCodes[emoji] === 'string'
-							? [emojiShortCodes[emoji]]
-							: emojiShortCodes[emoji]
-				}))
-			);
-		}
-
-		Object.keys(emojiGroups).forEach((group) => {
-			const groupEmojis = emojiGroups[group].filter((emoji) => emojis[emoji]);
-			if (groupEmojis.length > 0) {
-				flattenedEmojis.push({ type: 'group', label: group });
-				flattenedEmojis.push(
-					...groupEmojis.map((emoji) => ({
-						type: 'emoji',
-						name: emoji,
-						shortCodes:
-							typeof emojiShortCodes[emoji] === 'string'
-								? [emojiShortCodes[emoji]]
-								: emojiShortCodes[emoji]
-					}))
-				);
 			}
-		});
-		// Group emojis into rows of 9
-		emojiRows = [];
-		let currentRow = [];
-		flattenedEmojis.forEach((item) => {
-			if (item.type === 'emoji') {
-				currentRow.push(item);
-				if (currentRow.length === 9) {
-					emojiRows.push(currentRow);
-					currentRow = [];
-				}
-			} else if (item.type === 'group') {
-				if (currentRow.length > 0) {
-					emojiRows.push(currentRow); // Push the remaining row
-					currentRow = [];
-				}
-				emojiRows.push([item]); // Add the group label as a separate row
-			}
-		});
-		if (currentRow.length > 0) {
-			emojiRows.push(currentRow); // Push the final row
 		}
-	}
-	const ROW_HEIGHT = 48; // Approximate height for a row with multiple emojis
-	// Handle emoji selection
-	function selectEmoji(emoji) {
-		const selectedCode = emoji.shortCodes[0];
-		saveRecentEmoji(emoji.name);
-		if (selected === selectedCode) {
-			onSubmit(null);
-		} else {
-			onSubmit(selectedCode);
-		}
-		show = false;
-	}
+		return matches;
+	});
 </script>
 
-<Dropdown
-	bind:show
-	{align}
-	{side}
-	onOpenChange={(state) => {
-		if (state === false) {
-			search = '';
-			onClose();
-		}
-	}}
->
-	<slot />
-
-	<div slot="content">
-		<div
-			class="max-w-full w-84 border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-850 rounded-2xl z-9999 shadow-lg dark:text-white"
-		>
-			<div class="flex items-center gap-2 mb-0.5 px-3 pt-2 pb-1.5">
-				<Search className="size-3.5 shrink-0 text-gray-500" />
-				<input
-					type="text"
-					class="min-w-0 flex-1 text-[0.8125rem] bg-transparent outline-hidden"
-					placeholder={$i18n.t('Search all emojis')}
-					aria-label={$i18n.t('Search all emojis')}
-					bind:value={search}
-				/>
-			</div>
-
-			<!-- Virtualized Emoji List -->
-			<div class="w-full flex justify-start h-96 overflow-y-auto px-2.5 pb-2.5 text-[0.8125rem]">
-				{#if emojiRows.length === 0}
-					<div class="text-center text-xs text-gray-500 dark:text-gray-400">
-						{$i18n.t('No results')}
-					</div>
-				{:else}
-					<div class="w-full h-full">
-						<VirtualList rowHeight={ROW_HEIGHT} items={emojiRows} height="100%" let:item>
-							<div class="w-full mb-2.5">
-								{#if item.length === 1 && item[0].type === 'group'}
-									<!-- Render group header -->
-									<div
-										class="px-0.25 text-[0.6875rem] font-normal -mb-1 text-gray-500 dark:text-gray-400"
-									>
-										{item[0].label}
-									</div>
-								{:else}
-									<!-- Render emojis in a row -->
-									<div class="flex items-center gap-1.5 w-full px-0.5">
-										{#each item as emojiItem}
-											<Tooltip
-												content={emojiItem.shortCodes.map((code) => `:${code}:`).join(', ')}
-												placement="top"
-											>
-												<button
-													class="p-1 rounded-lg cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 transition {selected ===
-													emojiItem.shortCodes[0]
-														? 'bg-gray-200 dark:bg-gray-700'
-														: ''}"
-													on:click={() => selectEmoji(emojiItem)}
-												>
-													<img
-														src="{WEBUI_BASE_URL}/assets/emojis/{emojiItem.name.toLowerCase()}.svg"
-														alt={emojiItem.name}
-														class="size-5"
-														loading="lazy"
-													/>
-												</button>
-											</Tooltip>
-										{/each}
-									</div>
-								{/if}
-							</div>
-						</VirtualList>
-					</div>
-				{/if}
-			</div>
+<div class="w-64 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-900">
+	<input
+		id="echo-lib-components-common-emojipicker-1"
+		name="echo-lib-components-common-emojipicker-1"
+		type="search"
+		bind:value={query}
+		placeholder={searchPlaceholder}
+		class="mb-2 w-full rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-xs outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+	/>
+	{#if !query.trim()}
+		<div class="mb-2 flex gap-1 overflow-x-auto pb-1">
+			{#each Object.keys(GROUPS) as group (group)}
+				<button
+					type="button"
+					onclick={() => (activeGroup = group)}
+					class="shrink-0 rounded-md px-2 py-0.5 text-[0.65rem] font-medium transition {activeGroup === group
+						? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+						: 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}"
+				>
+					{group.split(' ')[0]}
+				</button>
+			{/each}
 		</div>
+	{/if}
+	<div class="grid max-h-48 grid-cols-8 gap-1 overflow-y-auto">
+		{#each visibleHexes as hex (hex)}
+			{@const glyph = toEmoji(hex)}
+			<button
+				type="button"
+				title={shortcodeLabel(hex)}
+				onclick={() => onSelect?.(hex, glyph)}
+				class="flex size-7 items-center justify-center rounded-md text-base hover:bg-gray-100 dark:hover:bg-gray-800"
+			>
+				{glyph}
+			</button>
+		{/each}
 	</div>
-</Dropdown>
+</div>

@@ -187,12 +187,12 @@ class TestLot6AdminModelsPage(unittest.TestCase):
     """Axe 3 : Administration Schema-Driven /admin/settings/models."""
 
     def test_admin_settings_mounts_models_tab(self) -> None:
-        src = (WEBUI_SRC / "lib" / "components" / "admin" / "Settings.svelte").read_text(
+        src = (WEBUI_SRC / "lib" / "components" / "admin" / "AdminSettings.svelte").read_text(
             encoding="utf-8"
         )
         self.assertIn("EchoAdminModels", src)
-        self.assertIn("const VALID_TABS = ['general', 'interface', 'models', 'observability'] as const;", src)
-        self.assertIn('href="/admin/settings/models"', src)
+        self.assertIn("ADMIN_SETTINGS_TABS", src)
+        self.assertIn("models", src)
 
     def test_echo_admin_models_svelte_features(self) -> None:
         src = (
@@ -240,10 +240,6 @@ class TestLot6AdminModelsPage(unittest.TestCase):
         ):
             self.assertNotIn(obsolete, src)
 
-        tab_icon_src = (
-            WEBUI_SRC / "lib" / "components" / "admin" / "Settings" / "AdminTabIcon.svelte"
-        ).read_text(encoding="utf-8")
-        self.assertIn("AiChip", tab_icon_src)
         self.assertTrue((WEBUI_SRC / "lib" / "components" / "icons" / "AiChip.svelte").is_file())
 
 
@@ -440,55 +436,35 @@ class TestLot6UserSettings(unittest.TestCase):
 
     def test_audio_and_settings_modal(self) -> None:
         audio_src = (
-            WEBUI_SRC / "lib" / "components" / "chat" / "Settings" / "Audio.svelte"
+            WEBUI_SRC / "lib" / "components" / "settings" / "Audio.svelte"
         ).read_text(encoding="utf-8")
         self.assertNotIn('datalist id="voice-list"', audio_src)
-        self.assertIn("getEchoTtsCapabilities", audio_src)
-        self.assertIn("echo-tts-voice-options", audio_src)
+        self.assertIn("ttsCapabilitiesLoader", audio_src)
         self.assertIn("echo.audio.tts_voice_label", audio_src)
-        self.assertIn("echo.audio.voice_group_multilingual", audio_src)
-        self.assertIn("echo.audio.gender_female", audio_src)
-        self.assertIn("echo.audio.voice_moved_hint", audio_src)
-        self.assertIn("supports_voice_refresh", audio_src)
-        self.assertIn("voice_cache_ttl_choices_sec", audio_src)
-        self.assertIn("ArrowPath", audio_src)
-        self.assertIn("MAX_PREVIEW_CHARS = 300", audio_src)
-        self.assertIn("togglePreview", audio_src)
-        self.assertIn("stopPreview", audio_src)
-        self.assertIn("onDestroy", audio_src)
         self.assertIn("MODEL_HERMES", audio_src)
         self.assertIn("MODEL_PEITHO", audio_src)
-        self.assertIn("m.role === 'stt'", audio_src)
-        self.assertIn("m.role === 'tts'", audio_src)
         self.assertNotIn("'MODEL_ZEPHYR'", audio_src)
         for lit in ("microsoft-edgetts", "ollama-client", "openai-compat", "gemini-codeassist", "gemini-aistudio", "gemini-vertex"):
             self.assertNotIn(lit, audio_src)
 
         modal_src = (
-            WEBUI_SRC / "lib" / "components" / "chat" / "SettingsModal.svelte"
+            WEBUI_SRC / "lib" / "components" / "settings" / "EchoSettingsModal.svelte"
         ).read_text(encoding="utf-8")
-        self.assertIn("'echo.engines.'", modal_src)
-        self.assertIn("'echo.pantheon.'", modal_src)
-        self.assertIn("AiChip", modal_src)
+        self.assertIn("LlmAuth", modal_src)
+        self.assertIn("SETTINGS_TABS", modal_src)
         self.assertNotIn("LockClosed", modal_src)
-        self.assertIn("llm_auth: $i18n.t('Preferences')", modal_src)
-        self.assertLess(modal_src.index("id: 'llm_auth'"), modal_src.index("id: 'audio'"))
-        self.assertLess(
-            modal_src.index("llm_auth: $i18n.t('Preferences')"),
-            modal_src.index("audio: $i18n.t('Preferences')"),
-        )
 
 
 class TestLot6ModelSelectorAndGauge(unittest.TestCase):
     """Axes 5 & 6 : ModelSelector.svelte et EchoContextGauge.svelte."""
 
     def test_model_selector_engine_picker_and_seal(self) -> None:
-        src = (WEBUI_SRC / "lib" / "components" / "chat" / "ModelSelector.svelte").read_text(
+        src = (WEBUI_SRC / "lib" / "components" / "chat" / "MessageInput" / "ModelSelector.svelte").read_text(
             encoding="utf-8"
         )
         for token in (
-            "selectedModels = ['echo_orchestrator']",
-            "export let isBlankChat: boolean | undefined = undefined;",
+            "const LOCKED_MODEL = 'echo_orchestrator';",
+            "selectedModels = $bindable<string[]>([LOCKED_MODEL])",
             "echoActiveModel",
             "getEchoModelBadge",
             "Écho",

@@ -9,10 +9,11 @@ ECHO Framework is an orchestration architecture that stands on the shoulders of 
 ## 1. Foundations (Tier 1)
 These projects form the core backbone of the ECHO Framework.
 
-* **[Open WebUI](https://github.com/open-webui/open-webui)**: The host ecosystem and primary interface used by the ECHO Kernel as its rendering engine and central nervous system. (Open WebUI License)
+* **[FastAPI](https://fastapi.tiangolo.com/) & [Uvicorn](https://www.uvicorn.org/)**: Sovereign ASGI web framework and server powering `echo_server` (`16-docker-echo-webui/backend/echo_server/`), APIs, and worker services. (MIT License / BSD-3-Clause)
+* **[SvelteKit](https://svelte.dev/)**: Reactive Svelte 5 Runes frontend framework powering the sovereign `ECHO-UI` SPA (`16-docker-echo-webui/src/`) and its native tabs. (MIT License)
 * **[Google Gemini](https://ai.google.dev/)**: Raw intelligence and deep reasoning models (Gemini 4 Carbon, Neon, Hydrogen and Gemini 3.5 / 3.1 Flash-Lite / Flash-Image) driven via **Google AI Studio**, **Code Assist**, and **Google Vertex AI** (OAuth2), complemented by local **Ollama** engines and multi-instance **OpenAI-compatible** gateways.
 * **[Qdrant](https://qdrant.tech/)**: High-performance vector database engine backing "Long-Term Organic Memory" and semantic fusion. (Apache License 2.0)
-* **[SQLite](https://www.sqlite.org/)**: Embedded relational database engine providing bit-perfect persistence ("Rich Shadows"). (Public Domain)
+* **[SQLite](https://www.sqlite.org/)**: Embedded relational database engine providing WAL persistence (`webui.db`, `identity.db`, `session.db`, `engine-*.db`). (Public Domain)
 * **[Docker](https://www.docker.com/) & [Docker Compose](https://docs.docker.com/compose/)**: Containerization infrastructure ensuring ECHO's isolation, sovereignty, and portability, reinforced by **[gVisor (`runsc`)](https://gvisor.dev/)** kernel sandboxing on the coding worker and `31-docker-socket-proxy` L7 filtering. (Apache License 2.0)
 
 ---
@@ -22,7 +23,6 @@ These projects form the core backbone of the ECHO Framework.
 
 * **[APScheduler](https://apscheduler.readthedocs.io/)**: Advanced Python task scheduler powering recurring automations and background triggers. (MIT License)
 * **[asyncssh](https://github.com/ronf/asyncssh)**: Asynchronous Python library implementing SSH2 and SFTP protocols for remote consoles and file transfers in `28-docker-client` and `ECHO-UI`. (EPL-2.0 / GPL-2.0-or-later)
-* **[audioop-lts](https://github.com/AbstractUmbra/audioop)**: Backport of Python's `audioop` module for Python 3.13/3.14 audio stream processing. (PSF-2.0)
 * **[Bootstrap 5.3](https://getbootstrap.com/)**: Responsive CSS/JS framework used by ECHO administration consoles and user portals. (MIT License)
 * **[Bubblewrap](https://github.com/containers/bubblewrap)**: Unprivileged Linux sandboxing tool used inside `21-docker-coding-worker` to isolate user script execution. (LGPL-2.0-or-later)
 * **[BunkerWeb](https://github.com/bunkerity/bunkerweb) / ModSecurity**: Web Application Firewall (WAF) protecting incoming traffic to the Docker infrastructure. (AGPL-3.0 License)
@@ -45,9 +45,7 @@ These projects form the core backbone of the ECHO Framework.
 * **[ONNX Runtime](https://onnxruntime.ai/)**: Cross-platform inference engine powering WebGPU/WASM vectorization (`harrier-oss-v1-0.6b-ONNX`) inside the native ECHO-UI WebGPU module (`EchoEdgeEmbedding`). (MIT License)
 * **[Paramiko](https://www.paramiko.org/)**: Python implementation of the SSH2 protocol used for tunnels and secure remote administration (`echo_ssh_tunnel`). (LGPL-2.1-or-later)
 * **[Playwright](https://playwright.dev/)**: Browser automation framework (Headless Chromium) at the heart of the autonomous browsing agent. (Apache License 2.0)
-* **[Pydub](https://github.com/jiaaro/pydub)**: Python library for real-time audio buffer manipulation and normalization in the In-Process Audio Bridge. (MIT License)
 * **[SearXNG](https://github.com/searxng/searxng)**: Sovereign metasearch engine preserving the privacy of the model's web searches. (AGPL-3.0 License)
-* **[SvelteKit](https://svelte.dev/)**: Reactive frontend framework (`@sveltejs/kit` / `svelte`) powering the sovereign ECHO-UI interface and its native tabs. (MIT License)
 * **[Twemoji](https://github.com/jdecked/twemoji)**: Open-source emoji icon library used for standardized graphical rendering. (CC-BY 4.0)
 * **[Xterm.js (`@xterm/xterm`)](https://xtermjs.org/)**: Interactive terminal emulator used in ECHO-UI for local, SSH, and Windows ConPTY consoles. (MIT License)
 
@@ -74,4 +72,4 @@ These projects form the core backbone of the ECHO Framework.
 * **[`golang.org/x/sys`](https://pkg.go.dev/golang.org/x/sys)**: Low-level Go system primitives (Win32 calls, ConPTY). (BSD-3-Clause License)
 
 ---
-*Full attributions and the dual-licensing scope are provided in [`NOTICE`](NOTICE). This document is maintained in accordance with ECHO development standards (see `AGENTS.md`).*
+*Full attributions under the Apache License 2.0 are provided in [`NOTICE`](NOTICE). This document is maintained in accordance with ECHO development standards (see `AGENTS.md`).*

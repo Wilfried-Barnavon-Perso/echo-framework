@@ -116,43 +116,45 @@ class TestI18nRuntimeAudit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.detail, msg)
 
     def test_owui_routers_wired_to_echo_be_owui_keys(self) -> None:
-        routers_dir = BACKEND_DIR / "open_webui" / "routers"
+        routers_dir = BACKEND_DIR / "echo_server" / "routers"
+        consts_src = (BACKEND_DIR / "echo_server" / "constants.py").read_text(encoding="utf-8")
         fn_src = (routers_dir / "functions.py").read_text(encoding="utf-8")
-        self.assertIn("echo.be.owui.functions_readonly", fn_src)
-        self.assertIn("echo.be.owui.function_history_disabled", fn_src)
+        self.assertIn("echo.be.owui.functions_readonly", consts_src)
+        self.assertIn("echo.be.owui.function_history_disabled", consts_src)
+        self.assertIn("LOCKED_403_ROUTES.functions_readonly_i18n_key", fn_src)
+        self.assertIn("LOCKED_403_ROUTES.function_history_i18n_key", fn_src)
         self.assertNotIn("Fonctions ECHO gérées en lecture seule.", fn_src)
         self.assertNotIn(
             "Historique des versions de fonctions désactivé dans ECHO.",
             fn_src,
         )
 
-        grp_src = (routers_dir / "groups.py").read_text(encoding="utf-8")
-        self.assertIn("echo.be.owui.groups_disabled", grp_src)
-        self.assertNotIn(
-            "Groupes et permissions désactivés dans ECHO.", grp_src
-        )
-
-        auth_src = (routers_dir / "auths.py").read_text(encoding="utf-8")
-        self.assertIn("echo.be.owui.auth_managed_by_sso", auth_src)
-        self.assertIn("echo.be.owui.user_cap_reached", auth_src)
+        auths_src = (routers_dir / "auths.py").read_text(encoding="utf-8")
+        auth_svc_src = (BACKEND_DIR / "echo_server" / "auth_service.py").read_text(encoding="utf-8")
+        auth_mod_src = (BACKEND_DIR / "echo_server" / "auth.py").read_text(encoding="utf-8")
+        combined_auth = consts_src + auths_src + auth_svc_src + auth_mod_src
+        self.assertIn("echo.be.owui.auth_managed_by_sso", combined_auth)
+        self.assertIn("echo.be.owui.user_cap_reached", combined_auth)
         self.assertNotIn(
             "Gestion des identifiants et clés API déléguée au SSO ECHO.",
-            auth_src,
+            combined_auth,
         )
-        self.assertNotIn("utilisateurs atteint", auth_src)
+        self.assertNotIn("utilisateurs atteint", combined_auth)
 
         chats_src = (routers_dir / "chats.py").read_text(encoding="utf-8")
-        self.assertIn("echo.be.owui.channel_clone_disabled", chats_src)
+        chats_svc_src = (BACKEND_DIR / "echo_server" / "chats_service.py").read_text(encoding="utf-8")
+        combined_chats = consts_src + chats_src + chats_svc_src
+        self.assertIn("echo.be.owui.channel_clone_disabled", combined_chats)
         self.assertNotIn(
             "Le clonage d'un canal multi-utilisateurs est désactivé.",
-            chats_src,
+            combined_chats,
         )
 
     def test_frontend_i18n_audit_markers(self) -> None:
         i18n_ts = (FRONTEND_DIR / "lib" / "i18n" / "index.ts").read_text(
             encoding="utf-8"
         )
-        self.assertIn("syncEchoLocaleCookie", i18n_ts)
+        self.assertIn("syncLocaleCookie", i18n_ts)
 
         term_menu = (
             FRONTEND_DIR
@@ -194,11 +196,11 @@ _WEBUI_ROOT = REPO_ROOT / "16-docker-echo-webui"
 
 
 _ROUTER_PATH = (
-    _WEBUI_ROOT / "backend" / "open_webui" / "echo" / "routers" / "i18n.py"
+    _WEBUI_ROOT / "backend" / "echo_server" / "echo" / "routers" / "i18n.py"
 )
 
 
-_MAIN_PATH = _WEBUI_ROOT / "backend" / "open_webui" / "main.py"
+_MAIN_PATH = _WEBUI_ROOT / "backend" / "echo_server" / "echo_mount.py"
 
 
 _STACK_YML_PATH = REPO_ROOT / "01-config" / "stack-echo.yml"
@@ -234,12 +236,12 @@ _IGNORED_DIRS = frozenset(
 
 
 def _load_i18n_router_module() -> types.ModuleType:
-    """Charge le routeur i18n en stubbant open_webui.echo.runtime."""
-    pkg_owui = types.ModuleType("open_webui")
-    pkg_owui.__path__ = []  # type: ignore[attr-defined]
-    pkg_echo = types.ModuleType("open_webui.echo")
+    """Charge le routeur i18n en stubbant echo_server.echo.runtime."""
+    pkg_es = types.ModuleType("echo_server")
+    pkg_es.__path__ = []  # type: ignore[attr-defined]
+    pkg_echo = types.ModuleType("echo_server.echo")
     pkg_echo.__path__ = []  # type: ignore[attr-defined]
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
+    mod_runtime = types.ModuleType("echo_server.echo.runtime")
 
     def _ensure_echo_sys_path() -> None:
         if str(LIBS_DIR) not in sys.path:
@@ -250,11 +252,11 @@ def _load_i18n_router_module() -> types.ModuleType:
     )
 
     stubs = {
-        "open_webui": pkg_owui,
-        "open_webui.echo": pkg_echo,
-        "open_webui.echo.runtime": mod_runtime,
+        "echo_server": pkg_es,
+        "echo_server.echo": pkg_echo,
+        "echo_server.echo.runtime": mod_runtime,
     }
-    mod_name = "open_webui.echo.routers.i18n"
+    mod_name = "echo_server.echo.routers.i18n"
     spec = importlib.util.spec_from_file_location(mod_name, _ROUTER_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Spec introuvable pour {_ROUTER_PATH}")
@@ -339,8 +341,7 @@ class TestI18nLot2(unittest.TestCase):
         content = _MAIN_PATH.read_text(encoding="utf-8")
         self.assertIn("i18n as echo_i18n_router", content)
         self.assertIn(
-            "app.include_router(echo_i18n_router.router, "
-            "prefix='/echo/v1/i18n'",
+            '(echo_i18n_router.router, "/echo/v1/i18n"',
             content,
         )
 
@@ -381,9 +382,9 @@ class TestI18nLot2(unittest.TestCase):
         self.assertIn("cache: 'no-store'", content)
         self.assertIn("try", content)
         self.assertIn("catch", content)
-        self.assertIn("pt: ['pt-PT']", content)
-        self.assertIn("loadBundledResource", content)
-        self.assertIn("...echoCatalog", content)
+        self.assertIn("pt: ['pt-PT', 'en-US']", content)
+        self.assertIn("catalogCache", content)
+        self.assertIn("...activeCatalog", content)
 
     def test_apis_echo_accept_language(self) -> None:
         index_txt = (_ECHO_APIS_DIR / "index.ts").read_text(encoding="utf-8")
@@ -442,20 +443,23 @@ class TestI18nLot2(unittest.TestCase):
         fr_catalog = json.loads(fr_path.read_text(encoding="utf-8"))
         missing: list[str] = []
 
+        non_i18n_echo_literals = frozenset({"echo.keybindings.v7", "echo.custom.key"})
         for dirpath, dirnames, filenames in os.walk(_WEBUI_SRC_DIR):
             dirnames[:] = [
                 d
                 for d in dirnames
-                if d not in _IGNORED_DIRS and d != "locales"
+                if d not in _IGNORED_DIRS and d not in ("locales", "__tests__")
             ]
             for fname in filenames:
-                if not fname.endswith((".svelte", ".ts")):
+                if not fname.endswith((".svelte", ".ts")) or fname.endswith(".test.ts"):
                     continue
                 fpath = Path(dirpath) / fname
                 txt = fpath.read_text(encoding="utf-8", errors="replace")
                 rel = fpath.relative_to(REPO_ROOT).as_posix()
                 for match in _LITERAL_KEY_RE.finditer(txt):
                     key = match.group(1)
+                    if key in non_i18n_echo_literals:
+                        continue
                     if key not in fr_catalog:
                         missing.append(f"{rel}: {key}")
 
@@ -557,7 +561,7 @@ def _load_bootstrap_i18n_builder():
         REPO_ROOT
         / "16-docker-echo-webui"
         / "backend"
-        / "open_webui"
+        / "echo_server"
         / "echo"
         / "bootstrap.py"
     )

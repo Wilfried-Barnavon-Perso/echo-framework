@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = ROOT / "14-owui-libs"
 ROUTER_PATH = (
-    ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "telemetry.py"
+    ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "telemetry.py"
 )
 
 if str(LIBS_DIR) not in sys.path:

@@ -1,80 +1,70 @@
-// mention-extension.ts
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-type MentionOptions = {
-	triggerChar?: string; // default "@"
-	idPrefix?: string; // optional required prefix for id (e.g. "CMD:")
-	className?: string; // default "mention"
-	extraAttrs?: Record<string, string>; // additional HTML attrs
-};
+import type { MarkedExtension, TokenizerThis, Tokens } from 'marked';
 
-function escapeHtml(s: string) {
-	return s.replace(
-		/[&<>"']/g,
-		(c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!
-	);
+export interface MentionExtensionOptions {
+	triggerChar: string;
+	idPrefix: string;
 }
 
-function mentionStart(src: string) {
-	// Find the first "<" followed by trigger char
-	// We'll refine inside tokenizer
-	return src.indexOf('<');
+export interface MentionToken extends Tokens.Generic {
+	type: 'mention';
+	raw: string;
+	triggerChar: string;
+	idPrefix: string;
+	kind: string;
+	id: string;
+	label: string;
 }
 
-function mentionRenderer(token: any, options: MentionOptions = {}) {
-	const trigger = options.triggerChar ?? '@';
-	const cls = options.className ?? 'mention';
-	const extra = options.extraAttrs ?? {};
-
-	const attrs = Object.entries({
-		class: cls,
-		'data-type': 'mention',
-		'data-id': `${token.id}|${token.label}`,
-		'data-label': token.label,
-		'data-mention-suggestion-char': trigger,
-		...extra
-	})
-		.map(([k, v]) => `${k}="${escapeHtml(String(v))}"`)
-		.join(' ');
-
-	return `<span ${attrs}>${escapeHtml(trigger + token.label)}</span>`;
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function mentionExtension(opts: MentionOptions = {}) {
-	// Compile the regex once when the extension is created, not on every tokenizer call.
-	// mentionStart fires on every '<' in the document, making the tokenizer a hot path.
-	const trigger = opts.triggerChar ?? '@';
-	const prefix = opts.idPrefix ?? '';
-	const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const re = new RegExp(`^<\\${trigger}(${escapedPrefix}[^|>\\s]+)(?:\\|([^>]*))?>`);
-	const snapshot: MentionOptions = {
-		triggerChar: trigger,
-		className: opts.className,
-		extraAttrs: opts.extraAttrs
-	};
+export function mentionExtension(options: MentionExtensionOptions) {
+	const { triggerChar, idPrefix } = options;
+	const escapedTrigger = escapeRegExp(triggerChar);
+	const escapedPrefix = escapeRegExp(idPrefix);
+	const pattern = new RegExp(`^<${escapedTrigger}(${escapedPrefix})([^|>\\n]+)\\|([^>\\n]+)>`);
+	const safeName = `mention_${triggerChar.replace(/[^a-zA-Z0-9]/g, 'x')}_${idPrefix.replace(/[^a-zA-Z0-9]/g, 'x')}`;
 
 	return {
-		name: 'mention',
+		name: safeName,
 		level: 'inline' as const,
-		start: mentionStart,
-		tokenizer(src: string) {
-			const m = re.exec(src);
-			if (!m) return;
-			const [, id, label] = m;
-			const fallbackLabel = prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id;
+		start(src: string) {
+			const idx = src.indexOf(`<${triggerChar}${idPrefix}`);
+			return idx >= 0 ? idx : undefined;
+		},
+		tokenizer(this: TokenizerThis, src: string): MentionToken | undefined {
+			const match = pattern.exec(src);
+			if (!match) return undefined;
+			const kind = match[1].replace(/:$/, '');
 			return {
 				type: 'mention',
-				raw: m[0],
-				triggerChar: trigger,
-				id,
-				label: label && label.length > 0 ? label : fallbackLabel
+				raw: match[0],
+				triggerChar,
+				idPrefix,
+				kind,
+				id: match[2].trim(),
+				label: match[3].trim()
 			};
 		},
-		renderer(token: any) {
-			return mentionRenderer(token, snapshot);
+		renderer(token: Tokens.Generic) {
+			const mention = token as MentionToken;
+			return `<span data-mention-id="${mention.id}">${mention.triggerChar}${mention.label}</span>`;
 		}
 	};
 }
 
-// Usage:
-// import { marked } from 'marked';
-// marked.use({ extensions: [mentionExtension({ triggerChar: '@' })] });
+export function createMentionExtensions(): MarkedExtension {
+	return {
+		extensions: [
+			mentionExtension({ triggerChar: '@', idPrefix: 'U:' }),
+			mentionExtension({ triggerChar: '@', idPrefix: 'M:' }),
+			mentionExtension({ triggerChar: '#', idPrefix: 'C:' }),
+			mentionExtension({ triggerChar: '/', idPrefix: 'CMD:' })
+		]
+	};
+}

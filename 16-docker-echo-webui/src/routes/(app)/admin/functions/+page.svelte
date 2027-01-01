@@ -1,25 +1,8 @@
-<script>
-	import { onMount } from 'svelte';
-	import { config, functions } from '$lib/stores';
-	import { goto } from '$app/navigation';
-
-	import { getFunctions } from '$lib/apis/functions';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import type { EchoHostComponent } from '$lib/stores/echo/hostComponents';
 	import Functions from '$lib/components/admin/Functions.svelte';
-
-	onMount(async () => {
-		if (!$config?.features?.enable_functions) {
-			await goto('/admin', { replaceState: true });
-			return;
-		}
-
-		await Promise.all([
-			(async () => {
-				functions.set(await getFunctions(localStorage.token));
-			})()
-		]);
-	});
+	import ValvesModal from '$lib/components/common/ValvesModal.svelte';
 </script>
 
-{#if $functions !== null}
-	<Functions />
-{/if}
+<Functions valvesModalComponent={ValvesModal as unknown as EchoHostComponent} />

@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Chats & Folders Domain Service
 author: Wilfried BARNAVON
-version: 7.0.0.1
-description: Logique métier chats/dossiers (vue bornée 1 MiB, filtre params, arrêt tâches, clone/fork bus, ACL dossiers) (Étage 2).
+version: 7.0.0.2
+description: Logique métier chats/dossiers (vue bornée 1 MiB, filtre params, arrêt tâches, clone/fork bus, garde canal, ACL dossiers) (Étage 2).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-16 — Garde HTTP 400 clone_or_fork_chat sur canal/partenaire (echo.be.owui.channel_clone_disabled).
 # 7.0.0.1: Lot V7-10 — Création du service domaine chats_service.py sans SQL brut ni APIRouter.
 
 from __future__ import annotations
@@ -23,11 +24,13 @@ from echo_host_store import (
     HostChatViews,
     HostFolders,
     HostSharedChats,
+    is_channel_chat,
     validate_chat_view_state,
 )
 from fastapi import HTTPException, Request, status
 
-from echo_server.constants import ERROR_MESSAGES
+from echo_server.auth import resolve_request_lang
+from echo_server.constants import ERROR_MESSAGES, LOCKED_403_ROUTES
 from echo_server.echo.runtime import ensure_echo_sys_path
 
 __all__ = [
@@ -272,6 +275,16 @@ async def clone_or_fork_chat(
     else:
         source = await require_chat_access(chat_id, user, permission="read")
 
+    src_meta = copy.deepcopy(getattr(source, "meta", None) or {})
+    if is_channel_chat(src_meta) or src_meta.get("is_channel_partner"):
+        ensure_echo_sys_path()
+        from echo_i18n import t
+
+        lang = resolve_request_lang(request) if request is not None else "fr"
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=t(LOCKED_403_ROUTES.channel_clone_disabled_i18n_key, lang),
+        )
     src_chat = copy.deepcopy(getattr(source, "chat", None) or {})
     src_chat.pop("share_mode", None)
     history = src_chat.get("history") if isinstance(src_chat.get("history"), dict) else {}
@@ -281,7 +294,6 @@ async def clone_or_fork_chat(
         src_chat["history"] = {"messages": kept_msgs, "currentId": current_id}
     new_title = title or f"Clone of {getattr(source, 'title', None) or src_chat.get('title') or 'Chat'}"
     src_chat["title"] = new_title
-    src_meta = copy.deepcopy(getattr(source, "meta", None) or {})
     src_meta["cloned_from"] = str(getattr(source, "id", chat_id))
 
     new_id = str(uuid.uuid4())

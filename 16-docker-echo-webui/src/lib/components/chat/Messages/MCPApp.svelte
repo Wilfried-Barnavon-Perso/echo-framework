@@ -1,249 +1,217 @@
-<script context="module" lang="ts">
-	import type { CallToolResult } from '@modelcontextprotocol/client';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
+	import { ECHO_IFRAME_SANDBOX, WEBUI_VERSION } from '$lib/constants';
+	import { getEchoToken } from '$lib/apis/echo';
+	import { invokeMcpAppRpc } from '$lib/apis/embeds';
+	import { injectCsp } from '$lib/utils/csp';
+	import Loader from '$lib/components/common/Loader.svelte';
 
-	export type MCPAppEmbed = {
+	export interface MCPAppEmbed {
 		type: 'mcp_app';
 		server_id: string;
 		tool_name: string;
 		binding: string;
 		arguments: Record<string, unknown>;
-		result: CallToolResult;
-	};
-</script>
-
-<script lang="ts">
-	import { getContext, onDestroy, onMount } from 'svelte';
-	import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
-	import { WEBUI_API_BASE_URL, WEBUI_VERSION } from '$lib/constants';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import { injectCsp } from '$lib/utils/csp';
-
-	export let app: MCPAppEmbed;
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-	const lifetime = new AbortController();
-	let iframe: HTMLIFrameElement;
-	let bridge: AppBridge | undefined;
-	let initialized = false;
-	let closing = false;
-	let status = '';
-	let link = '';
-	let showConfirmation = false;
-	let confirmationTitle = '';
-	let confirmationText = '';
-	let confirmCall: ((accept: boolean) => void) | undefined;
-	let observer: ResizeObserver | undefined;
-	let loadTimeout: ReturnType<typeof setTimeout>;
-
-	async function rpc(method: string, params: object, signal?: AbortSignal) {
-		if (closing) throw new Error('App closed');
-		const response = await fetch(
-			`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(`server:mcp:${app.server_id}`)}/mcp/app/rpc`,
-			{
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					Authorization: `Bearer ${localStorage.token}`
-				},
-				body: JSON.stringify({ tool_name: app.tool_name, binding: app.binding, method, params }),
-				signal: AbortSignal.any([
-					lifetime.signal,
-					AbortSignal.timeout(60000),
-					...(signal ? [signal] : [])
-				])
-			}
-		);
-		if (!response.ok) {
-			const error = await response.json().catch(() => null);
-			throw new Error(
-				typeof error?.detail === 'string' ? error.detail : `App request failed (${response.status})`
-			);
-		}
-		return response.json();
+		result: Record<string, unknown>;
 	}
 
-	function requestConfirmation(title: string, text: string, signal: AbortSignal): Promise<boolean> {
+	let {
+		app,
+		title = 'MCP App'
+	}: {
+		app: MCPAppEmbed;
+		title?: string;
+	} = $props();
+
+	let iframeEl: HTMLIFrameElement | null = $state(null);
+	let bridge: AppBridge | null = null;
+	let closing = false;
+	let loading = $state(true);
+	let errorMsg = $state('');
+	let srcdocHtml = $state('');
+	let iframeHeight = $state(320);
+
+	let pendingConfirm = $state<{
+		title: string;
+		detail: string;
+		resolve: (accepted: boolean) => void;
+	} | null>(null);
+
+	function resolveServerId(rawId: string): string {
+		return rawId.startsWith('server:mcp:') ? rawId : `server:mcp:${rawId}`;
+	}
+
+	function askConfirmation(confirmTitle: string, detail: string): Promise<boolean> {
 		return new Promise((resolve) => {
-			if (confirmCall || closing || signal.aborted) return resolve(false);
-			const abort = () => finish(false);
-			const finish = (accept: boolean) => {
-				signal.removeEventListener('abort', abort);
-				showConfirmation = false;
-				confirmCall = undefined;
-				resolve(accept);
-			};
-			signal.addEventListener('abort', abort, { once: true });
-			confirmationTitle = title;
-			confirmationText = text;
-			confirmCall = finish;
-			showConfirmation = true;
+			pendingConfirm = { title: confirmTitle, detail, resolve };
 		});
 	}
 
-	async function start() {
-		const resource = await rpc('ui/resource', {});
-		if (closing) return;
-		bridge = new AppBridge(
+	function answerConfirmation(accepted: boolean): void {
+		const current = pendingConfirm;
+		pendingConfirm = null;
+		current?.resolve(accepted);
+	}
+
+	async function rpc(method: string, params: Record<string, unknown>) {
+		if (closing) throw new Error('MCP App closed');
+		return invokeMcpAppRpc<Record<string, unknown>>(getEchoToken(), resolveServerId(app.server_id), {
+			tool_name: app.tool_name,
+			binding: app.binding,
+			method,
+			params
+		});
+	}
+
+	async function teardownBridge(): Promise<void> {
+		if (bridge) {
+			try {
+				await bridge.close();
+			} catch {
+				// Ignorer les erreurs de fermeture de transport
+			}
+			bridge = null;
+		}
+	}
+
+	async function bootstrapApp(): Promise<void> {
+		loading = true;
+		errorMsg = '';
+		try {
+			const res = await rpc('ui/resource/read', { tool_name: app.tool_name });
+			if (closing) return;
+			const html = typeof res?.html === 'string' ? res.html : typeof res?.text === 'string' ? res.text : '';
+			const csp = typeof res?.csp === 'string' ? res.csp : "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:;";
+			if (!html) {
+				throw new Error('MCP App returned empty HTML resource');
+			}
+			srcdocHtml = injectCsp(html, csp);
+		} catch (err) {
+			if (!closing) {
+				errorMsg = err instanceof Error ? err.message : 'Unable to load MCP App';
+				loading = false;
+			}
+		}
+	}
+
+	async function connectBridge(): Promise<void> {
+		if (!iframeEl?.contentWindow || closing) return;
+		await teardownBridge();
+
+		const nextBridge = new AppBridge(
 			null,
 			{ name: 'ECHO-UI', version: WEBUI_VERSION },
 			{
 				openLinks: {},
-				message: { text: {} },
-				serverTools: {},
-				serverResources: {},
-				sandbox: { csp: resource.ui.csp ?? {} }
-			},
-			{
-				hostContext: {
-					theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
-					platform: 'web',
-					displayMode: 'inline',
-					availableDisplayModes: ['inline'],
-					locale: navigator.language,
-					timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-					toolInfo: { tool: resource.tool },
-					containerDimensions: { width: iframe.clientWidth, maxHeight: 10000 }
-				}
+				serverTools: {}
 			}
 		);
-		bridge.oncalltool = async ({ name, arguments: args }, extra) => {
-			const signal = AbortSignal.any([
-				lifetime.signal,
-				extra.mcpReq.signal,
-				AbortSignal.timeout(120000)
-			]);
-			const text = `${app.server_id}: ${name}\n${JSON.stringify(args ?? {}, null, 2)}`;
-			if (!(await requestConfirmation($i18n.t('Tool call'), text, signal)))
-				throw new Error('Tool call cancelled');
-			return rpc('tools/call', { name, arguments: args ?? {} }, signal);
-		};
-		bridge.onreadresource = (params, extra) =>
-			rpc('resources/read', { uri: params.uri }, extra.mcpReq.signal);
-		bridge.onlistresources = (params, extra) =>
-			rpc('resources/list', params?.cursor ? { cursor: params.cursor } : {}, extra.mcpReq.signal);
-		bridge.onmessage = async ({ content }, extra) => {
-			const text = content
-				.flatMap((block) => (block.type === 'text' ? [block.text] : []))
-				.join('\n\n');
-			const signal = AbortSignal.any([lifetime.signal, extra.mcpReq.signal]);
-			if (!text || !(await requestConfirmation($i18n.t('Confirm Prompt from Embed'), text, signal)))
-				throw new Error('Message cancelled');
-			window.postMessage({ type: 'input:prompt:submit', text }, window.origin);
-			return {};
-		};
-		bridge.onopenlink = async ({ url }) => {
-			const parsed = new URL(url);
-			if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
-				throw new Error('Invalid link');
-			link = parsed.href;
-			window.open(link, '_blank', 'noopener,noreferrer');
-			return {};
-		};
-		bridge.onrequestdisplaymode = async () => ({ mode: 'inline' });
-		bridge.onsizechange = ({ height }) => {
-			if (height !== undefined && Number.isFinite(height))
-				iframe.style.height = `${Math.max(100, Math.min(10000, height))}px`;
-		};
-		bridge.oninitialized = () => {
-			initialized = true;
-			clearTimeout(loadTimeout);
-			status = '';
-			void bridge!.sendToolInput({ arguments: app.arguments });
-			void bridge!.sendToolResult(app.result);
-		};
-		bridge.onerror = () => {
-			status = 'App communication failed';
-		};
-		observer = new ResizeObserver(() => {
-			if (initialized)
-				bridge?.sendHostContextChange({
-					containerDimensions: { width: iframe.clientWidth, maxHeight: 10000 }
-				});
-		});
-		observer.observe(iframe);
-		await bridge.connect(new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!));
-		if (closing) {
-			await bridge.close();
-			return;
-		}
-		// shortcut: apps needing browser storage require a separate origin; keep srcdoc opaque.
-		iframe.srcdoc =
-			injectCsp('', resource.csp) +
-			injectCsp('', resource.additional_csp) +
-			'<style>*{scrollbar-width:none}::-webkit-scrollbar{display:none}</style>' +
-			resource.html;
-	}
 
-	function stop() {
-		if (closing) return;
-		closing = true;
-		clearTimeout(loadTimeout);
-		observer?.disconnect();
-		confirmCall?.(false);
-		lifetime.abort();
-		if (initialized) {
-			void bridge
-				?.teardownResource({}, { timeout: 1000 })
-				.catch(() => {})
-				.finally(() => bridge?.close());
-		} else {
-			void bridge?.close();
-		}
-	}
-
-	// Keep the frame mounted briefly so the app can acknowledge teardown before removal.
-	function teardown(node: HTMLElement) {
-		node.inert = true;
-		stop();
-		return { duration: initialized ? 1100 : 0 };
-	}
-
-	onMount(() => {
-		loadTimeout = setTimeout(() => {
-			status = 'App did not initialize';
-			stop();
-		}, 30000);
-		void start().catch((error) => {
-			if (!closing) {
-				status = error.message;
-				stop();
+		nextBridge.onsizechange = ({ height }) => {
+			if (typeof height === 'number' && Number.isFinite(height)) {
+				iframeHeight = Math.max(80, Math.min(height, 2400));
 			}
-		});
+		};
+
+		nextBridge.onopenlink = async ({ url }) => {
+			if (!url || !/^https?:\/\//i.test(url)) return { isError: true };
+			const ok = await askConfirmation('Open external link?', url);
+			if (!ok) return { isError: true };
+			window.open(url, '_blank', 'noopener,noreferrer');
+			return {};
+		};
+
+		nextBridge.oncalltool = async (params) => {
+			const ok = await askConfirmation(`Run tool "${params.name}"?`, JSON.stringify(params.arguments ?? {}));
+			if (!ok) {
+				return { isError: true, content: [{ type: 'text', text: 'Cancelled by user' }] };
+			}
+			try {
+				const result = await rpc('tools/call', {
+					name: params.name,
+					arguments: params.arguments ?? {}
+				});
+				return result as never;
+			} catch (err) {
+				return {
+					isError: true,
+					content: [{ type: 'text', text: err instanceof Error ? err.message : 'Tool call failed' }]
+				};
+			}
+		};
+
+		nextBridge.oninitialized = () => {
+			loading = false;
+			void nextBridge.sendToolInput({ arguments: app.arguments ?? {} });
+			void nextBridge.sendToolResult(app.result as never);
+		};
+
+		bridge = nextBridge;
+		await nextBridge.connect(new PostMessageTransport(iframeEl.contentWindow, iframeEl.contentWindow));
+	}
+
+	$effect(() => {
+		if (!app?.server_id || !app?.tool_name) return;
+		void bootstrapApp();
 	});
-	onDestroy(stop);
+
+	onDestroy(() => {
+		closing = true;
+		if (pendingConfirm) {
+			pendingConfirm.resolve(false);
+			pendingConfirm = null;
+		}
+		void teardownBridge();
+	});
 </script>
 
-<div class="relative" out:teardown|global>
-	{#if status}
-		<p role="status" class="text-sm text-gray-500">{$i18n.t(status)}</p>
-	{:else if !initialized && !closing}
-		<div
-			class="absolute inset-0 grid place-items-center pointer-events-none"
-			role="status"
-			aria-label={$i18n.t('Loading')}
-		>
-			<Spinner />
+<div class="relative my-2 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
+	{#if errorMsg}
+		<div class="px-3 py-2 text-xs text-red-700 dark:text-red-300">{errorMsg}</div>
+	{:else}
+		{#if loading}
+			<div class="flex items-center justify-center p-4">
+				<Loader size="sm" label={title} />
+			</div>
+		{/if}
+		{#if srcdocHtml}
+			<iframe
+				bind:this={iframeEl}
+				{title}
+				sandbox={ECHO_IFRAME_SANDBOX}
+				srcdoc={srcdocHtml}
+				referrerpolicy="no-referrer"
+				style="height: {iframeHeight}px"
+				class="w-full border-0 {loading ? 'invisible h-0' : ''}"
+				onload={() => void connectBridge()}
+			></iframe>
+		{/if}
+	{/if}
+
+	{#if pendingConfirm}
+		<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+			<div class="w-full max-w-md rounded-xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-800 dark:bg-gray-900">
+				<h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{pendingConfirm.title}</h4>
+				<p class="mt-2 break-all text-xs text-gray-600 dark:text-gray-300">{pendingConfirm.detail}</p>
+				<div class="mt-4 flex justify-end gap-2">
+					<button
+						type="button"
+						class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
+						onclick={() => answerConfirmation(false)}
+					>
+						Cancel
+					</button>
+					<button
+						type="button"
+						class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+						onclick={() => answerConfirmation(true)}
+					>
+						Confirm
+					</button>
+				</div>
+			</div>
 		</div>
 	{/if}
-	<iframe
-		bind:this={iframe}
-		title={app.tool_name}
-		class="block w-full border-0 rounded-xl"
-		style="height:300px"
-		sandbox="allow-scripts allow-downloads allow-popups"
-		referrerpolicy="no-referrer"
-	></iframe>
-	{#if link}<a href={link} target="_blank" rel="noopener noreferrer" class="text-sm underline"
-			>{$i18n.t('Open link')}</a
-		>{/if}
 </div>
-{#if showConfirmation}
-	<ConfirmDialog
-		bind:show={showConfirmation}
-		title={confirmationTitle}
-		on:confirm={() => confirmCall?.(true)}
-		on:cancel={() => confirmCall?.(false)}
-	>
-		<pre class="whitespace-pre-wrap break-words text-sm">{confirmationText}</pre>
-	</ConfirmDialog>
-{/if}

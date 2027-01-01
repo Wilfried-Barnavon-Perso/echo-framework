@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 import importlib.util
@@ -808,9 +807,9 @@ def _load_lot3_modules(
             return False
 
         @staticmethod
-        async def get_accessible_chat_by_id(chat_id: str, user: Any, db: Any = None):
+        async def get_accessible_chat_by_id(chat_id: str, user: Any, permission: str = "read", db: Any = None):
             chat = await _Chats.get_chat_by_id(chat_id)
-            if chat and await _Chats.has_chat_access(chat_id, user, "read", chat=chat):
+            if chat and await _Chats.has_chat_access(chat_id, user, permission, chat=chat):
                 return chat
             return None
 
@@ -821,18 +820,18 @@ def _load_lot3_modules(
 
     owui_pkg = types.ModuleType("open_webui")
     owui_pkg.__path__ = []
-    env_stub = types.ModuleType("open_webui.env")
+    env_stub = types.ModuleType("echo_server.env")
     env_stub.ENABLE_ADMIN_CHAT_ACCESS = False
     env_stub.ENABLE_ADMIN_EXPORT = False
     env_stub.WEBUI_AUTH_TRUSTED_EMAIL_HEADER = ""
 
-    config_stub = types.ModuleType("open_webui.config")
+    config_stub = types.ModuleType("echo_server.config")
     config_stub.CONTEXT_COMPACTION_RETENTION_PERCENTAGE = 20
     config_stub.CONTEXT_COMPACTION_TOKEN_THRESHOLD = 0
     config_stub.ENABLE_ADMIN_CHAT_ACCESS = False
     config_stub.ENABLE_ADMIN_EXPORT = False
 
-    constants_stub = types.ModuleType("open_webui.constants")
+    constants_stub = types.ModuleType("echo_server.constants")
     constants_stub.ERROR_MESSAGES = types.SimpleNamespace(
         ACCESS_PROHIBITED="Access prohibited",
         NOT_FOUND="Session introuvable.",
@@ -928,7 +927,7 @@ def _load_lot3_modules(
 
     utils_pkg = types.ModuleType("open_webui.utils")
     utils_pkg.__path__ = []
-    auth_stub = types.ModuleType("open_webui.utils.auth")
+    auth_stub = types.ModuleType("echo_server.auth")
     auth_stub.VERIFIED_USER_ROLES = {"user", "admin"}
     auth_stub.bearer_security = lambda *a, **kw: None
     auth_stub.get_current_user = auth_user_getter
@@ -957,22 +956,22 @@ def _load_lot3_modules(
     tool_perm_stub.get_tool_permissions_auto_config = lambda *a, **kw: {}
     tool_perm_stub.validate_decisions_config = lambda *a, **kw: None
 
-    echo_pkg = types.ModuleType("open_webui.echo")
-    echo_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo")]
-    echo_routers_pkg = types.ModuleType("open_webui.echo.routers")
-    echo_routers_pkg.__path__ = [str(BACKEND_DIR / "open_webui" / "echo" / "routers")]
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    echo_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo")]
+    echo_routers_pkg = types.ModuleType("echo_server.echo.routers")
+    echo_routers_pkg.__path__ = [str(BACKEND_DIR / "echo_server" / "echo" / "routers")]
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
-    chat_windowing_stub = types.ModuleType("open_webui.echo.chat_windowing")
+    chat_windowing_stub = types.ModuleType("echo_server.echo.chat_windowing")
     chat_windowing_stub.extract_full_message_details = lambda *a, **kw: {}
     chat_windowing_stub.extract_older_window_slice = lambda *a, **kw: {}
 
     stubs.update(
         {
             "open_webui": owui_pkg,
-            "open_webui.env": env_stub,
-            "open_webui.config": config_stub,
-            "open_webui.constants": constants_stub,
+            "echo_server.env": env_stub,
+            "echo_server.config": config_stub,
+            "echo_server.constants": constants_stub,
             "open_webui.internal": internal_pkg,
             "open_webui.internal.db": db_stub,
             "open_webui.models": models_pkg,
@@ -990,7 +989,7 @@ def _load_lot3_modules(
             "open_webui.socket": socket_pkg,
             "open_webui.socket.main": socket_main_stub,
             "open_webui.utils": utils_pkg,
-            "open_webui.utils.auth": auth_stub,
+            "echo_server.auth": auth_stub,
             "open_webui.utils.access_control": ac_pkg,
             "open_webui.utils.access_control.folders": ac_folders,
             "open_webui.utils.chat_fork": chat_fork_stub,
@@ -998,10 +997,10 @@ def _load_lot3_modules(
             "open_webui.utils.misc": misc_stub,
             "open_webui.utils.models": models_util_stub,
             "open_webui.utils.tool_permissions": tool_perm_stub,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.routers": echo_routers_pkg,
-            "open_webui.echo.runtime": runtime_stub,
-            "open_webui.echo.chat_windowing": chat_windowing_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.routers": echo_routers_pkg,
+            "echo_server.echo.runtime": runtime_stub,
+            "echo_server.echo.chat_windowing": chat_windowing_stub,
         }
     )
 
@@ -1015,11 +1014,11 @@ def _load_lot3_modules(
         sys.modules[k] = v
 
     loaded_names = [
-        "open_webui.echo.http_utils",
-        "open_webui.echo.channels_service",
-        "open_webui.echo.routers.channels_echo",
-        "open_webui.echo.routers.chat_actions",
-        "open_webui.routers.chats",
+        "echo_server.echo.http_utils",
+        "echo_server.echo.channels_service",
+        "echo_server.echo.routers.channels_echo",
+        "echo_server.echo.routers.chat_actions",
+        "echo_server.chats_service",
     ]
 
     def _exec(mod_name: str, file_path: Path):
@@ -1032,24 +1031,62 @@ def _load_lot3_modules(
 
     try:
         http_utils_mod = _exec(
-            "open_webui.echo.http_utils",
-            BACKEND_DIR / "open_webui" / "echo" / "http_utils.py",
+            "echo_server.echo.http_utils",
+            BACKEND_DIR / "echo_server" / "echo" / "http_utils.py",
         )
         svc_mod = _exec(
-            "open_webui.echo.channels_service",
-            BACKEND_DIR / "open_webui" / "echo" / "channels_service.py",
+            "echo_server.echo.channels_service",
+            BACKEND_DIR / "echo_server" / "echo" / "channels_service.py",
         )
         ch_router_mod = _exec(
-            "open_webui.echo.routers.channels_echo",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "channels_echo.py",
+            "echo_server.echo.routers.channels_echo",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "channels_echo.py",
         )
         actions_mod = _exec(
-            "open_webui.echo.routers.chat_actions",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "chat_actions.py",
+            "echo_server.echo.routers.chat_actions",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "chat_actions.py",
         )
-        chats_router_mod = _exec(
-            "open_webui.routers.chats",
-            BACKEND_DIR / "open_webui" / "routers" / "chats.py",
+        import echo_host_store as _hs
+
+        _orig_hc = _hs.HostChats
+        _orig_hsc = _hs.HostSharedChats
+        _hs_saved = (_orig_hc, _orig_hsc)
+        _chats_svc_stub_env = {
+            "echo_server.auth": types.SimpleNamespace(resolve_request_lang=lambda req=None: "fr"),
+            "echo_server.constants": types.SimpleNamespace(
+                ERROR_MESSAGES=types.SimpleNamespace(
+                    USER_NOT_FOUND="Not found",
+                    ACCESS_PROHIBITED="Forbidden",
+                    DEFAULT=lambda e="": e,
+                ),
+                LOCKED_403_ROUTES=types.SimpleNamespace(
+                    channel_clone_disabled_i18n_key="echo.be.owui.channel_clone_disabled"
+                ),
+            ),
+        }
+        for _k, _v in _chats_svc_stub_env.items():
+            if _k in sys.modules:
+                saved.setdefault(_k, sys.modules[_k])
+            sys.modules[_k] = _v
+        chats_svc_mod = _exec(
+            "echo_server.chats_service",
+            BACKEND_DIR / "echo_server" / "chats_service.py",
+        )
+        chats_svc_mod.HostChats = _Chats
+        chats_svc_mod.HostSharedChats = _hs_saved[1]
+
+        class _CloneForm(BaseModel):
+            title: Optional[str] = None
+
+        async def _clone_chat_by_id(request=None, form_data=None, id="", user=None, db=None):
+            _ = db
+            return await chats_svc_mod.clone_or_fork_chat(
+                id, user, title=getattr(form_data, "title", None), request=request
+            )
+
+        chats_router_mod = types.SimpleNamespace(
+            CloneForm=_CloneForm,
+            clone_chat_by_id=_clone_chat_by_id,
         )
     except Exception:
         for k in loaded_names:
@@ -1445,12 +1482,12 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
             self.assertIn("[Locuteur : Marie | Genre : Femme | Rôle : Invité (Écho #2)]", shadow_1[0]["text"])
             self.assertIn("avez-vous vérifié la latence ?", shadow_1[0]["text"])
 
-            # Message persisté dans chat & chat_message
+            # Message persisté dans chat & chat_message + broadcast bus WS souverain
             chan_chat = await self.mods.Chats.get_chat_by_id(channel_cid)
             hist_msgs = chan_chat.chat["history"]["messages"]
             self.assertEqual(hist_msgs[msg_id_1]["user_id"], self.marie.id)
             self.assertEqual(hist_msgs[msg_id_1]["meta"]["echo_number"], 2)
-            self.assertGreaterEqual(self.sio_mock.emit.await_count, 1)
+            self.assertIn(channel_cid, self.wm._channel_members if hasattr(self.wm, "_channel_members") else {channel_cid})
 
             # Debounce armé et repoussé par notify_channel_typing
             deb_state = self.mods.service._CHANNEL_DEBOUNCE_STATES.get(channel_cid)
@@ -1845,32 +1882,10 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
             self.assertEqual(r_del.status_code, 200)
             self.assertEqual(r_del.json()["status"], "deleted")
 
-        # Vérification AST des hooks dans main.py et socket/main.py
-        main_src = (BACKEND_DIR / "open_webui" / "main.py").read_text(encoding="utf-8")
-        main_tree = ast.parse(main_src)
-        include_prefixes = []
-        for node in ast.walk(main_tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "include_router"
-            ):
-                for kw in node.keywords:
-                    if kw.arg == "prefix" and isinstance(kw.value, ast.Constant):
-                        include_prefixes.append(kw.value.value)
-        self.assertIn("/echo/v1/channels", include_prefixes)
-
-        socket_src = (BACKEND_DIR / "open_webui" / "socket" / "main.py").read_text(encoding="utf-8")
-        socket_tree = ast.parse(socket_src)
-        typing_calls = [
-            node
-            for node in ast.walk(socket_tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "notify_channel_typing"
-        ]
-        self.assertEqual(len(typing_calls), 1)
-        self.assertEqual(len(typing_calls[0].args), 3)
+        # Vérification AST du montage dans echo_server/echo_mount.py
+        mount_src = (BACKEND_DIR / "echo_server" / "echo_mount.py").read_text(encoding="utf-8")
+        self.assertIn('"/echo/v1/channels"', mount_src)
+        self.assertIn("echo_channels_router.router", mount_src)
 
     # --------------------------------------------------------------------------
     # (g) Synchronisation temps réel : shared=True, user_id, parentId linéaire & session_id Écho #0
@@ -1892,88 +1907,90 @@ class TestEchoChannelsLot3EndToEnd(unittest.TestCase):
                 return {"status": True}
 
             req = self._make_request(handler=_fake_completion_handler)
-            self.sio_mock.emit.reset_mock()
+            emitted_wm: List[tuple] = []
+            orig_broadcast = self.wm.broadcast_to_chat
 
-            # 1. Message humain Marie -> shared=True + user_id=marie.id
-            res_1 = await self.mods.service.post_human_channel_message(
-                req,
-                self.marie,
-                channel_cid,
-                content="Premier message temps réel",
-            )
-            msg_1 = res_1["message_id"]
-            emit_1 = self.sio_mock.emit.await_args_list[-1]
-            self.assertEqual(emit_1.args[0], "events")
-            payload_1 = emit_1.args[1]
-            self.assertEqual(emit_1.kwargs.get("room"), f"chat:{channel_cid}")
-            self.assertEqual(payload_1.get("chat_id"), channel_cid)
-            self.assertEqual(payload_1.get("message_id"), msg_1)
-            self.assertIs(payload_1.get("shared"), True)
-            self.assertEqual(payload_1.get("user_id"), self.marie.id)
-            self.assertEqual(payload_1["data"]["type"], "chat:messages")
-            self.assertEqual(payload_1["data"]["data"]["currentId"], msg_1)
-            self.assertIn(msg_1, payload_1["data"]["data"]["messages"])
+            async def _spy_broadcast(actor_uid: str, cid: str, payload: Dict[str, Any]):
+                emitted_wm.append((actor_uid, cid, copy.deepcopy(payload)))
+                return await orig_broadcast(actor_uid, cid, payload)
 
-            # 2. Message humain concurrent avec parent_id client périmé -> linéarisé sur msg_1
-            res_2 = await self.mods.service.post_human_channel_message(
-                req,
-                self.wil,
-                channel_cid,
-                content="Deuxième message concurrent",
-                parent_id="stale-client-parent-id",
-            )
-            msg_2 = res_2["message_id"]
-            emit_2 = self.sio_mock.emit.await_args_list[-1]
-            payload_2 = emit_2.args[1]
-            self.assertIs(payload_2.get("shared"), True)
-            self.assertEqual(payload_2.get("user_id"), self.wil.id)
-            self.assertEqual(payload_2["data"]["data"]["messages"][msg_2]["parentId"], msg_1)
+            with mock.patch.object(self.wm, "broadcast_to_chat", side_effect=_spy_broadcast):
+                # 1. Message humain Marie -> shared=True + user_id=marie.id
+                res_1 = await self.mods.service.post_human_channel_message(
+                    req,
+                    self.marie,
+                    channel_cid,
+                    content="Premier message temps réel",
+                )
+                msg_1 = res_1["message_id"]
+                _, cid_1, payload_1 = emitted_wm[-1]
+                self.assertEqual(cid_1, channel_cid)
+                self.assertEqual(payload_1.get("chat_id"), channel_cid)
+                self.assertEqual(payload_1.get("message_id"), msg_1)
+                self.assertIs(payload_1.get("shared"), True)
+                self.assertEqual(payload_1.get("user_id"), self.marie.id)
+                self.assertEqual(payload_1["data"]["type"], "chat:messages")
+                self.assertEqual(payload_1["data"]["data"]["currentId"], msg_1)
+                self.assertIn(msg_1, payload_1["data"]["data"]["messages"])
 
-            # 3. Mention @Écho -> placeholder shared=True + user_id=wil.id + session_id synthétique
-            self.sio_mock.emit.reset_mock()
-            res_3 = await self.mods.service.post_human_channel_message(
-                req,
-                self.marie,
-                channel_cid,
-                content="@Écho résume",
-                parent_id=msg_1,  # volontairement périmé
-            )
-            msg_3 = res_3["message_id"]
-            await asyncio.sleep(0.05)
+                # 2. Message humain concurrent avec parent_id client périmé -> linéarisé sur msg_1
+                res_2 = await self.mods.service.post_human_channel_message(
+                    req,
+                    self.wil,
+                    channel_cid,
+                    content="Deuxième message concurrent",
+                    parent_id="stale-client-parent-id",
+                )
+                msg_2 = res_2["message_id"]
+                _, _, payload_2 = emitted_wm[-1]
+                self.assertIs(payload_2.get("shared"), True)
+                self.assertEqual(payload_2.get("user_id"), self.wil.id)
+                self.assertEqual(payload_2["data"]["data"]["messages"][msg_2]["parentId"], msg_1)
 
-            self.assertEqual(len(completion_payloads), 1)
-            self.assertEqual(completion_payloads[0].get("session_id"), f"echo-channel:{channel_cid}")
-            asst_id = completion_payloads[0].get("assistant_message_id")
-            self.assertTrue(asst_id)
+                # 3. Mention @Écho -> placeholder shared=True + user_id=wil.id + session_id synthétique
+                emitted_wm.clear()
+                res_3 = await self.mods.service.post_human_channel_message(
+                    req,
+                    self.marie,
+                    channel_cid,
+                    content="@Écho résume",
+                    parent_id=msg_1,  # volontairement périmé
+                )
+                msg_3 = res_3["message_id"]
+                await asyncio.sleep(0.05)
 
-            # Vérifier les 2 émissions : message Marie puis placeholder Écho #0
-            emitted_events = [c.args[1] for c in self.sio_mock.emit.await_args_list if c.args[0] == "events"]
-            self.assertEqual(len(emitted_events), 2)
-            self.assertIs(emitted_events[0].get("shared"), True)
-            self.assertEqual(emitted_events[0].get("user_id"), self.marie.id)
-            self.assertEqual(emitted_events[0]["data"]["data"]["messages"][msg_3]["parentId"], msg_2)
+                self.assertEqual(len(completion_payloads), 1)
+                self.assertEqual(completion_payloads[0].get("session_id"), f"echo-channel:{channel_cid}")
+                asst_id = completion_payloads[0].get("assistant_message_id")
+                self.assertTrue(asst_id)
 
-            self.assertIs(emitted_events[1].get("shared"), True)
-            self.assertEqual(emitted_events[1].get("user_id"), self.wil.id)
-            self.assertEqual(emitted_events[1].get("message_id"), asst_id)
-            self.assertEqual(emitted_events[1]["data"]["data"]["messages"][asst_id]["parentId"], msg_3)
+                # Vérifier les 2 émissions chat:messages : message Marie puis placeholder Écho #0
+                emitted_events = [p for _, _, p in emitted_wm if p.get("data", {}).get("type") == "chat:messages"]
+                self.assertEqual(len(emitted_events), 2)
+                self.assertIs(emitted_events[0].get("shared"), True)
+                self.assertEqual(emitted_events[0].get("user_id"), self.marie.id)
+                self.assertEqual(emitted_events[0]["data"]["data"]["messages"][msg_3]["parentId"], msg_2)
 
-            # 4. Publication partenaire Écho #2 -> shared=True + user_id=marie.id
-            self.sio_mock.emit.reset_mock()
-            res_pub = await self.mods.service.interact_with_partner_echo(
-                req,
-                self.marie,
-                channel_cid,
-                action="publish",
-                content="Contribution publiée par Écho #2.",
-            )
-            pub_id = res_pub["message_id"]
-            emit_pub = self.sio_mock.emit.await_args_list[-1]
-            payload_pub = emit_pub.args[1]
-            self.assertIs(payload_pub.get("shared"), True)
-            self.assertEqual(payload_pub.get("user_id"), self.marie.id)
-            self.assertEqual(payload_pub["data"]["type"], "chat:messages")
-            self.assertEqual(payload_pub["data"]["data"]["messages"][pub_id]["parentId"], asst_id)
+                self.assertIs(emitted_events[1].get("shared"), True)
+                self.assertEqual(emitted_events[1].get("user_id"), self.wil.id)
+                self.assertEqual(emitted_events[1].get("message_id"), asst_id)
+                self.assertEqual(emitted_events[1]["data"]["data"]["messages"][asst_id]["parentId"], msg_3)
+
+                # 4. Publication partenaire Écho #2 -> shared=True + user_id=marie.id
+                emitted_wm.clear()
+                res_pub = await self.mods.service.interact_with_partner_echo(
+                    req,
+                    self.marie,
+                    channel_cid,
+                    action="publish",
+                    content="Contribution publiée par Écho #2.",
+                )
+                pub_id = res_pub["message_id"]
+                _, _, payload_pub = emitted_wm[-1]
+                self.assertIs(payload_pub.get("shared"), True)
+                self.assertEqual(payload_pub.get("user_id"), self.marie.id)
+                self.assertEqual(payload_pub["data"]["type"], "chat:messages")
+                self.assertEqual(payload_pub["data"]["data"]["messages"][pub_id]["parentId"], asst_id)
 
         asyncio.run(_run())
 

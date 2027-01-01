@@ -1,70 +1,87 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import AccessControl, { type AccessGrantItem } from './AccessControl.svelte';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import Modal from '$lib/components/common/Modal.svelte';
-	import AccessControl from './AccessControl.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	type AccessGrant = {
-		id?: string;
-		principal_type: 'user' | 'group' | 'anyone';
-		principal_id: string;
-		permission: 'read' | 'write';
+	let {
+		show = $bindable(false),
+		accessGrants = $bindable<AccessGrantItem[]>([]),
+		title = '',
+		onSave
+	}: {
+		show?: boolean;
+		accessGrants?: AccessGrantItem[];
+		title?: string;
+		onSave?: (grants: AccessGrantItem[]) => void | Promise<void>;
+	} = $props();
+
+	let draft = $state<AccessGrantItem[]>([]);
+	let saving = $state(false);
+
+	$effect(() => {
+		if (show) {
+			draft = accessGrants.map((g) => ({ ...g }));
+		}
+	});
+
+	const save = async () => {
+		saving = true;
+		try {
+			accessGrants = draft.map((g) => ({ ...g }));
+			await onSave?.(accessGrants);
+			show = false;
+		} finally {
+			saving = false;
+		}
 	};
-
-	export let show = false;
-	export let disabled = false;
-	export let accessGrants: AccessGrant[] = [];
-	export let accessControl: any = undefined;
-	export let accessRoles = ['read'];
-	export let labels: Partial<Record<'title' | 'public' | 'private' | 'read' | 'empty', string>> =
-		{};
-
-	export let share = true;
-	export let sharePublic = true;
-	export let shareOpen = false;
-	export let shareUsers = true;
-	export let allowGroups = true;
-
-	export let onChange: (grants: AccessGrant[]) => void | Promise<void> = () => {};
 </script>
 
-<Modal
-	ariaLabel={labels.title ?? $i18n.t('Access Control')}
-	size="sm"
-	bind:show
-	className="rounded-2xl bg-white dark:bg-gray-900"
->
-	<div>
-		<div class="flex justify-between dark:text-gray-100 px-4 pt-3 pb-2">
-			<div class="text-sm font-medium self-center">
-				{labels.title ?? $i18n.t('Access Control')}
+{#if show}
+	<div class="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-label={title || $i18n.t('echo.access.title', { defaultValue: 'Access control' })}
+			class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-3 flex items-center justify-between">
+				<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{title || $i18n.t('echo.access.title', { defaultValue: 'Access control' })}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.common.close')}
+					onclick={() => (show = false)}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+				>
+					<Icon name="x" className="size-4" />
+				</button>
 			</div>
-			<button
-				aria-label={$i18n.t('Close')}
-				class="self-center rounded-lg py-1 text-gray-500 transition hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 px-0"
-				on:click={() => {
-					show = false;
-				}}
-			>
-				<XMark className={'size-4'} />
-			</button>
-		</div>
 
-		<div class="w-full px-4 pb-3 dark:text-white" inert={disabled} aria-busy={disabled}>
-			<AccessControl
-				bind:accessGrants
-				bind:accessControl
-				{onChange}
-				{accessRoles}
-				{labels}
-				{share}
-				{sharePublic}
-				{shareOpen}
-				{shareUsers}
-				{allowGroups}
-			/>
+			<AccessControl bind:accessGrants={draft} idPrefix="access-modal" />
+
+			<div class="mt-4 flex justify-end gap-2">
+				<button
+					type="button"
+					onclick={() => (show = false)}
+					class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+				>
+					{$i18n.t('echo.common.cancel')}
+				</button>
+				<button
+					type="button"
+					disabled={saving}
+					onclick={() => void save()}
+					class="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900"
+				>
+					{$i18n.t('echo.common.save')}
+				</button>
+			</div>
 		</div>
 	</div>
-</Modal>
+{/if}

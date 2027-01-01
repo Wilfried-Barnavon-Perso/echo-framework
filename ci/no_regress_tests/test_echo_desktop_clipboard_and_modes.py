@@ -73,22 +73,22 @@ def _load_desktop_router_module():
         return (types.SimpleNamespace(id="u_default", role="user"), "cid_def")
 
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    http_utils_stub = types.ModuleType("open_webui.echo.http_utils")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    http_utils_stub = types.ModuleType("echo_server.echo.http_utils")
     http_utils_stub.get_echo_verified_user = _default_user
     http_utils_stub.authenticate_echo_websocket = _default_ws_auth
 
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     return _load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "desktop.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "desktop.py",
         {
             "open_webui": owui_pkg,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.http_utils": http_utils_stub,
-            "open_webui.echo.runtime": runtime_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.http_utils": http_utils_stub,
+            "echo_server.echo.runtime": runtime_stub,
         },
     )
 

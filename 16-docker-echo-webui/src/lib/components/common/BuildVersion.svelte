@@ -1,19 +1,11 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
 	import { WEBUI_BUILD_CHANNEL, WEBUI_BUILD_HASH, WEBUI_VERSION } from '$lib/constants';
-	import Tooltip from './Tooltip.svelte';
 
-	const i18n: any = getContext('i18n');
+	let { compact = false }: { compact?: boolean } = $props();
+	const shortHash = $derived(WEBUI_BUILD_HASH ? WEBUI_BUILD_HASH.slice(0, 8) : '');
 </script>
 
-<Tooltip content={WEBUI_BUILD_HASH}>
-	<span>
-		v{WEBUI_VERSION}{#if WEBUI_BUILD_CHANNEL === 'dev'}
-			{' '}({WEBUI_BUILD_HASH ? `dev · ${WEBUI_BUILD_HASH.slice(0, 9)}` : $i18n.t('dev build')})
-		{:else if WEBUI_BUILD_CHANNEL !== 'main'}
-			{' '}({WEBUI_BUILD_HASH
-				? $i18n.t('build · {{hash}}', { hash: WEBUI_BUILD_HASH.slice(0, 9) })
-				: $i18n.t('unknown build')})
-		{/if}
-	</span>
-</Tooltip>
+<span class="font-mono text-[11px] text-gray-500 dark:text-gray-400">
+	v{WEBUI_VERSION}{#if !compact && shortHash} · {shortHash}{/if}{#if !compact && WEBUI_BUILD_CHANNEL && WEBUI_BUILD_CHANNEL !== 'unknown'} ({WEBUI_BUILD_CHANNEL}){/if}
+</span>

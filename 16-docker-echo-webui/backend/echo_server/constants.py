@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Server Constants (SSOT Niveau 2)
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Constantes immuables partagées par le serveur souverain echo_server (Étage 0).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-16 — Ajout de LockedRoutes.channel_clone_disabled_i18n_key (SSOT clone canal).
 # 7.0.0.1: Lot V7-09 — Création des structures immuables AUTH, LIMITS, LOCKED_403_ROUTES et ERROR_MESSAGES.
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ class LockedRoutes:
     auth_sso_i18n_key: str = "echo.be.owui.auth_managed_by_sso"
     functions_readonly_i18n_key: str = "echo.be.owui.functions_readonly"
     function_history_i18n_key: str = "echo.be.owui.function_history_disabled"
+    channel_clone_disabled_i18n_key: str = "echo.be.owui.channel_clone_disabled"
 
 
 class ErrorMessages:

@@ -1,15 +1,23 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
-
+	import { goto } from '$app/navigation';
+	import { chatId } from '$lib/stores';
+	import type { EchoHostComponent } from '$lib/stores/echo/hostComponents';
 	import Chat from '$lib/components/chat/Chat.svelte';
-	import { page } from '$app/stores';
+	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
+	import MCPApp from '$lib/components/chat/Messages/MCPApp.svelte';
+	import FileItemModal from '$lib/components/chat/Files/FileItemModal.svelte';
 
-	onMount(() => {
-		if ($page.url.searchParams.get('error')) {
-			toast.error($page.url.searchParams.get('error') || 'An unknown error occurred.');
-		}
+	$effect(() => {
+		chatId.set('');
 	});
 </script>
 
-<Chat />
+<Chat
+	iframeComponent={FullHeightIframe as unknown as EchoHostComponent}
+	mcpAppComponent={MCPApp as unknown as EchoHostComponent}
+	fileModalComponent={FileItemModal as unknown as EchoHostComponent}
+	onChatCreated={(newChatId) => {
+		if (newChatId) void goto(`/c/${encodeURIComponent(newChatId)}`);
+	}}
+/>

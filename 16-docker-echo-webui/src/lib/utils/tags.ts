@@ -1,17 +1,18 @@
-export type Tag = { name: string };
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-const getTagName = (tag: unknown) => {
-	if (typeof tag === 'string') {
-		return tag;
-	}
+import type { TagItem } from '$lib/types';
 
-	if (typeof tag === 'object' && tag !== null && 'name' in tag) {
-		return (tag as { name?: unknown }).name;
-	}
-};
-
-export const normalizeTags = (tags: unknown): Tag[] =>
+export const normalizeTags = (tags: unknown): TagItem[] =>
 	(Array.isArray(tags) ? tags : [])
-		.map(getTagName)
+		.map((tag) => {
+			if (typeof tag === 'string') return tag;
+			if (typeof tag === 'object' && tag !== null && 'name' in tag) {
+				const name = (tag as { name?: unknown }).name;
+				return typeof name === 'string' ? name : undefined;
+			}
+			return undefined;
+		})
 		.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
 		.map((name) => ({ name: name.trim() }));

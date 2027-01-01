@@ -1,6 +1,6 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 6.68.32.1
+// version: 7.0.0.1
 import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import i18n from '$lib/i18n';
@@ -647,6 +647,81 @@ export interface EchoPendingInteraction {
 export const echoPendingInteractions = writable<Record<string, EchoPendingInteraction[]>>({});
 
 type EchoChatTasksListener = (chatId: string, tasks: any[]) => void;
+export type EchoWmInboundFrame = { type: string; [key: string]: unknown };
+export interface EchoWmConnectedInfo {
+	protocol_version: number;
+	client_id?: string;
+	user_id?: string;
+}
+
+const _echoWmEventListeners = new Set<(frame: EchoWmInboundFrame) => void>();
+const _echoWmConnectedListeners = new Set<(info: EchoWmConnectedInfo) => void>();
+
+export function subscribeEchoWmEvents(
+	listener: (frame: EchoWmInboundFrame) => void
+): () => void {
+	_echoWmEventListeners.add(listener);
+	return () => {
+		_echoWmEventListeners.delete(listener);
+	};
+}
+
+export function onEchoWmConnected(
+	listener: (info: EchoWmConnectedInfo) => void
+): () => void {
+	_echoWmConnectedListeners.add(listener);
+	return () => {
+		_echoWmConnectedListeners.delete(listener);
+	};
+}
+
+function notifyEchoWmEventListeners(frame: EchoWmInboundFrame): void {
+	for (const listener of _echoWmEventListeners) {
+		try {
+			listener(frame);
+		} catch {
+			// Isoler chaque listener WS V7
+		}
+	}
+}
+
+export function dispatchEchoWmFrameForTest(frame: EchoWmInboundFrame): void {
+	if (frame.type === 'wm_connected') {
+		const info: EchoWmConnectedInfo = {
+			protocol_version: Number(frame.protocol_version ?? 1),
+			client_id: typeof frame.client_id === 'string' ? frame.client_id : undefined,
+			user_id: typeof frame.user_id === 'string' ? frame.user_id : undefined
+		};
+		for (const listener of _echoWmConnectedListeners) {
+			try {
+				listener(info);
+			} catch {
+				// Isoler chaque listener WS V7
+			}
+		}
+	}
+	notifyEchoWmEventListeners(frame);
+}
+
+export function joinEchoChatRoom(targetChatId: string): Promise<unknown> | null {
+	return sendWmRpcOverWs({ action: 'chat_join', chat_id: targetChatId });
+}
+
+export function leaveEchoChatRoom(targetChatId: string): Promise<unknown> | null {
+	return sendWmRpcOverWs({ action: 'chat_leave', chat_id: targetChatId });
+}
+
+export function sendEchoChatTyping(
+	targetChatId: string,
+	typing: boolean
+): Promise<unknown> | null {
+	return sendWmRpcOverWs({ action: 'chat_typing', chat_id: targetChatId, typing });
+}
+
+export function markEchoChatRead(targetChatId: string): Promise<unknown> | null {
+	return sendWmRpcOverWs({ action: 'chat_read', chat_id: targetChatId });
+}
+
 const _echoChatTasksListeners = new Set<EchoChatTasksListener>();
 
 export const subscribeEchoChatTasks = (fn: EchoChatTasksListener): (() => void) => {
@@ -1328,6 +1403,19 @@ const openWmSocket = () => {
 				if (activeRefCount > 0 && activeStreamChatId) {
 					scheduleCognitionRefresh(activeStreamChatId, 0);
 				}
+				const connectedInfo: EchoWmConnectedInfo = {
+					protocol_version: Number(data.protocol_version ?? 1),
+					client_id: typeof data.client_id === 'string' ? data.client_id : undefined,
+					user_id: typeof data.user_id === 'string' ? data.user_id : undefined
+				};
+				for (const listener of _echoWmConnectedListeners) {
+					try {
+						listener(connectedInfo);
+					} catch {
+						// Isoler chaque listener WS V7
+					}
+				}
+				notifyEchoWmEventListeners(data as EchoWmInboundFrame);
 				return;
 			}
 			if (data.type === 'ping') {
@@ -1736,6 +1824,8 @@ const openWmSocket = () => {
 					}));
 				}
 			}
+			// Clause ouverte V7 : diffuser toute trame entrante (incl. 10 nouvelles trames S->C et request:elicitation)
+			notifyEchoWmEventListeners(data as EchoWmInboundFrame);
 		} catch {
 			// Ignorer les trames JSON malformées
 		}

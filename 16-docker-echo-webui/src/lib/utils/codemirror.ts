@@ -1,8 +1,12 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 
-const octaveLang = languages.find((l) => l.name === 'Octave');
-if (octaveLang) {
+const octaveLang = languages.find((lang) => lang.name === 'Octave');
+if (octaveLang && !octaveLang.alias.includes('matlab')) {
 	(octaveLang.alias as string[]).push('matlab');
 }
 
@@ -10,37 +14,37 @@ languages.push(
 	LanguageDescription.of({
 		name: 'HCL',
 		extensions: ['hcl', 'tf'],
-		load() {
-			return import('codemirror-lang-hcl').then((m) => m.hcl());
-		}
-	})
-);
-languages.push(
+		load: () => import('codemirror-lang-hcl').then((m) => m.hcl())
+	}),
 	LanguageDescription.of({
 		name: 'Elixir',
 		extensions: ['ex', 'exs'],
-		load() {
-			return import('codemirror-lang-elixir').then((m) => m.elixir());
-		}
-	})
-);
-
-// Match Computer's Svelte editor: HTML with embedded script and style support.
-languages.push(
+		load: () => import('codemirror-lang-elixir').then((m) => m.elixir())
+	}),
 	LanguageDescription.of({
 		name: 'Svelte',
 		extensions: ['svelte'],
-		load: () => import('@codemirror/lang-html').then((module) => module.html())
+		load: () => import('@codemirror/lang-html').then((m) => m.html())
 	})
 );
-const shellLanguage = languages.find((language) => language.name === 'Shell');
+
+const shellLanguage = languages.find((lang) => lang.name === 'Shell');
 if (shellLanguage) {
-	(shellLanguage.extensions as string[]).push('zsh');
-	(shellLanguage.alias as string[]).push('bash', 'zsh');
+	if (!shellLanguage.extensions.includes('zsh')) {
+		(shellLanguage.extensions as string[]).push('zsh');
+	}
+	for (const alias of ['bash', 'zsh']) {
+		if (!shellLanguage.alias.includes(alias)) {
+			(shellLanguage.alias as string[]).push(alias);
+		}
+	}
 }
-const dockerLanguage = languages.find((language) => language.name === 'Dockerfile');
+
+const dockerLanguage = languages.find((lang) => lang.name === 'Dockerfile');
 if (dockerLanguage) {
-	(dockerLanguage.extensions as string[]).push('dockerfile');
+	if (!dockerLanguage.extensions.includes('dockerfile')) {
+		(dockerLanguage.extensions as string[]).push('dockerfile');
+	}
 	languages.push(
 		LanguageDescription.of({
 			name: 'Containerfile',

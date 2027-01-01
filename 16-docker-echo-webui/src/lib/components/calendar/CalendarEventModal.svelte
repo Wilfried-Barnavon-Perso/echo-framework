@@ -1,391 +1,302 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { createEventDispatcher, getContext } from 'svelte';
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { toast } from 'svelte-sonner';
-
-	import Modal from '$lib/components/common/Modal.svelte';
-	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-
-	import type { CalendarModel, CalendarEventModel, CalendarEventForm } from '$lib/apis/calendar';
 	import {
+		SCHEDULED_TASKS_CALENDAR_ID,
 		createCalendarEvent,
+		deleteCalendarEvent,
+		rsvpCalendarEvent,
 		updateCalendarEvent,
-		deleteCalendarEvent
+		type CalendarEventModel,
+		type CalendarModel,
+		type RsvpStatus
 	} from '$lib/apis/calendar';
+	import { user } from '$lib/stores';
+	import { dateFromNs, nsFromDate } from '$lib/utils/schedule';
+	import Icon from '$lib/components/icons/Icon.svelte';
+	import MemberSelector, { type SelectedMember } from '$lib/components/workspace/common/MemberSelector.svelte';
 
-	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher();
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
+	const pad2 = (n: number) => String(n).padStart(2, '0');
+	const toInputDateTime = (d: Date) =>
+		`${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 
-	export let show = false;
-	export let event: CalendarEventModel | null = null;
-	export let calendars: CalendarModel[] = [];
-	export let defaultCalendarId: string = '';
-	export let defaultStartAt: number | null = null;
+	let {
+		show = $bindable(false),
+		event = null,
+		calendars = [],
+		defaultDate = null,
+		onsave
+	}: {
+		show?: boolean;
+		event?: CalendarEventModel | null;
+		calendars?: CalendarModel[];
+		defaultDate?: Date | null;
+		onsave?: () => void;
+	} = $props();
 
-	function close() {
-		show = false;
-		dispatch('close');
-	}
+	let calendarId = $state('');
+	let title = $state('');
+	let description = $state('');
+	let location = $state('');
+	let allDay = $state(false);
+	let startStr = $state('');
+	let endStr = $state('');
+	let rrule = $state('');
+	let alertMinutes = $state('10');
+	let attendees = $state<SelectedMember[]>([]);
+	let saving = $state(false);
+	let errorMsg = $state('');
 
-	let title = '';
-	let description = '';
-	let calendarId = '';
-	let startDate = '';
-	let startTime = '';
-	let endDate = '';
-	let endDayOffset = 0;
-	let overnight = false;
-	let endTime = '';
-	let allDay = false;
-	let location = '';
-	let alertMinutes: number = 10;
-	let repeatFrequency = '';
-	let loading = false;
-	let showDeleteConfirmDialog = false;
+	const writableCalendars = $derived(
+		calendars.filter((c) => !c.is_system && c.id !== SCHEDULED_TASKS_CALENDAR_ID)
+	);
+	const myAttendee = $derived(
+		event?.attendees?.find((a) => a.user_id === $user?.id) ?? null
+	);
 
-	const REPEAT_RRULE_MAP: Record<string, string> = {
-		daily: 'FREQ=DAILY',
-		weekdays: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
-		weekly: 'FREQ=WEEKLY',
-		monthly: 'FREQ=MONTHLY',
-		yearly: 'FREQ=YEARLY'
-	};
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
 
-	function getRepeatRrule(): string | undefined {
-		return REPEAT_RRULE_MAP[repeatFrequency] || undefined;
-	}
-
-	function parseRepeatFromRrule(rrule: string | null): string {
-		if (!rrule) return '';
-		const normalized = rrule.toUpperCase().replace(/\s/g, '');
-		for (const [key, value] of Object.entries(REPEAT_RRULE_MAP)) {
-			if (normalized === value) return key;
-		}
-		return '';
-	}
-
-	const NS = 1_000_000;
-
-	function nsToDateStr(ns: number): string {
-		const d = new Date(ns / NS);
-		const year = d.getFullYear();
-		const month = String(d.getMonth() + 1).padStart(2, '0');
-		const day = String(d.getDate()).padStart(2, '0');
-		return `${year}-${month}-${day}`;
-	}
-
-	function nsToTimeStr(ns: number): string {
-		return new Date(ns / NS).toTimeString().slice(0, 5);
-	}
-
-	function dateTimeToNs(dateStr: string, timeStr: string): number {
-		return new Date(`${dateStr}T${timeStr || '00:00'}`).getTime() * NS;
-	}
-
-	function endsPastMidnight(): boolean {
-		return !allDay && endTime < startTime;
-	}
-
-	function reset() {
+	$effect(() => {
+		if (!show) return;
+		errorMsg = '';
 		if (event) {
-			title = event.title;
-			description = event.description || '';
 			calendarId = event.calendar_id;
-			startDate = nsToDateStr(event.start_at);
-			startTime = nsToTimeStr(event.start_at);
-			endDate = event.end_at ? nsToDateStr(event.end_at) : '';
-			endTime = event.end_at ? nsToTimeStr(event.end_at) : '';
-			allDay = event.all_day;
-			location = event.location || '';
-			alertMinutes = event.meta?.alert_minutes ?? 10;
-			repeatFrequency = parseRepeatFromRrule(event.rrule);
+			title = event.title ?? '';
+			description = event.description ?? '';
+			location = event.location ?? '';
+			allDay = Boolean(event.all_day);
+			startStr = toInputDateTime(dateFromNs(event.start_at));
+			endStr = event.end_at ? toInputDateTime(dateFromNs(event.end_at)) : '';
+			rrule = event.rrule ?? '';
+			alertMinutes =
+				typeof event.meta?.alert_minutes === 'number' ? String(event.meta.alert_minutes) : '10';
+			attendees = (event.attendees ?? []).map((a) => ({ id: a.user_id }));
 		} else {
+			const start = defaultDate ? new Date(defaultDate) : new Date();
+			start.setMinutes(0, 0, 0);
+			const end = new Date(start.getTime() + 60 * 60 * 1000);
+			calendarId = writableCalendars.find((c) => c.is_default)?.id ?? writableCalendars[0]?.id ?? '';
 			title = '';
 			description = '';
-			calendarId = defaultCalendarId || (calendars.length > 0 ? calendars[0].id : '');
-			if (defaultStartAt) {
-				startDate = nsToDateStr(defaultStartAt);
-				startTime = nsToTimeStr(defaultStartAt);
-				const endNs = defaultStartAt + 60 * 60 * 1000 * NS;
-				endDate = nsToDateStr(endNs);
-				endTime = nsToTimeStr(endNs);
-			} else {
-				const now = new Date();
-				startDate = nsToDateStr(now.getTime() * NS);
-				startTime = now.toTimeString().slice(0, 5);
-				const later = new Date(now.getTime() + 60 * 60 * 1000);
-				endDate = nsToDateStr(later.getTime() * NS);
-				endTime = later.toTimeString().slice(0, 5);
-			}
-			allDay = false;
 			location = '';
-			alertMinutes = 10;
-			repeatFrequency = '';
+			allDay = false;
+			startStr = toInputDateTime(start);
+			endStr = toInputDateTime(end);
+			rrule = '';
+			alertMinutes = '10';
+			attendees = [];
 		}
-		endDayOffset = endDate
-			? Math.round(
-					(dateTimeToNs(endDate, '12:00') - dateTimeToNs(startDate, '12:00')) /
-						(24 * 60 * 60 * 1000 * NS)
-				)
-			: 0;
-		overnight = endDayOffset === 1 && endsPastMidnight();
-	}
+	});
 
-	$: if (show) reset();
-
-	const submitHandler = async () => {
-		if (!title.trim()) {
-			toast.error($i18n.t('Title is required'));
+	const submit = async () => {
+		errorMsg = '';
+		if (!title.trim() || !calendarId || !startStr) {
+			errorMsg = $i18n.t('echo.calendar.event_fields_required', {
+				defaultValue: 'Title, calendar and start date are required.'
+			});
 			return;
 		}
-
-		if (!startDate) {
-			toast.error($i18n.t('Date is required'));
-			return;
-		}
-
-		loading = true;
+		const alertVal = Number.parseInt(alertMinutes, 10);
+		const payload = {
+			calendar_id: calendarId,
+			title: title.trim(),
+			description: description.trim() || null,
+			location: location.trim() || null,
+			all_day: allDay,
+			start_at: nsFromDate(startStr),
+			end_at: endStr ? nsFromDate(endStr) : null,
+			rrule: rrule.trim() || null,
+			meta: {
+				...(event?.meta ?? {}),
+				alert_minutes: Number.isFinite(alertVal) ? alertVal : -1
+			},
+			attendees: attendees.map((a) => ({ user_id: a.id }))
+		};
+		saving = true;
 		try {
-			const startNs = dateTimeToNs(startDate, allDay ? '00:00' : startTime);
-			const endDays = endsPastMidnight() ? Math.max(endDayOffset, 1) : overnight ? 0 : endDayOffset;
-			const shiftedEndDate = endDate
-				? nsToDateStr(dateTimeToNs(startDate, '12:00') + endDays * 24 * 60 * 60 * 1000 * NS)
-				: '';
-			let endNs = shiftedEndDate
-				? dateTimeToNs(shiftedEndDate, allDay ? '23:59' : endTime)
-				: undefined;
-			if (endNs !== undefined && endNs < startNs) {
-				const duration =
-					event?.end_at && event.end_at > event.start_at ? event.end_at - event.start_at : 0;
-				endNs = startNs + duration;
-			}
-
-			if (event && !event.meta?.automation_id) {
-				const result = await updateCalendarEvent(localStorage.token, event.id, {
-					calendar_id: calendarId,
-					title: title.trim(),
-					description: description.trim() || null,
-					start_at: startNs,
-					end_at: endNs,
-					all_day: allDay,
-					rrule: getRepeatRrule() ?? null,
-					location: location.trim() || null,
-					meta: { alert_minutes: alertMinutes }
-				});
-				if (result) {
-					toast.success($i18n.t('Event updated'));
-					dispatch('save', result);
-					close();
-				}
+			const token = getToken();
+			if (event) {
+				await updateCalendarEvent(token, event.id, payload);
 			} else {
-				const form: CalendarEventForm = {
-					calendar_id: calendarId,
-					title: title.trim(),
-					description: description.trim() || undefined,
-					start_at: startNs,
-					end_at: endNs,
-					all_day: allDay,
-					rrule: getRepeatRrule(),
-					location: location.trim() || undefined,
-					meta: { alert_minutes: alertMinutes }
-				};
-				const result = await createCalendarEvent(localStorage.token, form);
-				if (result) {
-					toast.success($i18n.t('Event created'));
-					dispatch('save', result);
-					close();
-				}
+				await createCalendarEvent(token, payload);
 			}
+			toast.success($i18n.t('echo.calendar.event_saved', { defaultValue: 'Event saved.' }));
+			show = false;
+			onsave?.();
 		} catch (err) {
-			toast.error(`${err}`);
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.common.error');
 		} finally {
-			loading = false;
+			saving = false;
 		}
 	};
 
-	const deleteHandler = async () => {
-		if (!event || event.meta?.automation_id) return;
-		loading = true;
+	const remove = async () => {
+		if (!event) return;
+		saving = true;
 		try {
-			await deleteCalendarEvent(localStorage.token, event.id);
-			toast.success($i18n.t('Event deleted'));
-			dispatch('delete', event);
-			close();
+			await deleteCalendarEvent(getToken(), event.id);
+			show = false;
+			onsave?.();
 		} catch (err) {
-			toast.error(`${err}`);
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.common.error');
 		} finally {
-			loading = false;
+			saving = false;
+		}
+	};
+
+	const sendRsvp = async (status: RsvpStatus) => {
+		if (!event) return;
+		try {
+			await rsvpCalendarEvent(getToken(), event.id, status);
+			toast.success($i18n.t('echo.calendar.rsvp_updated', { defaultValue: 'RSVP updated.' }));
+			onsave?.();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
 		}
 	};
 </script>
 
-<Modal ariaLabel={title || $i18n.t('Event')} size="md" bind:show onRequestClose={close}>
-	<div>
-		<div class="dark:text-gray-100 px-4 pt-3 pb-1">
-			<input
-				class="w-full text-base bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-				type="text"
-				bind:value={title}
-				placeholder={$i18n.t('Event title')}
-				aria-label={$i18n.t('Event title')}
-			/>
-		</div>
-
-		<div class="px-4 pb-2 flex flex-col gap-2.5">
-			<!-- Calendar -->
-			<div>
-				<div id="event-calendar-label" class="mb-1 text-xs text-gray-500">
-					{$i18n.t('Calendar')}
-				</div>
-				<select
-					aria-labelledby="event-calendar-label"
-					class="w-full text-sm bg-transparent outline-hidden cursor-pointer"
-					bind:value={calendarId}
+{#if show}
+	<div class="fixed inset-0 z-[160] flex items-center justify-center overflow-y-auto bg-black/50 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-label={event
+				? $i18n.t('echo.calendar.edit_event', { defaultValue: 'Edit event' })
+				: $i18n.t('echo.calendar.new_event', { defaultValue: 'New event' })}
+			class="my-auto w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-3 flex items-center justify-between">
+				<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{event
+						? $i18n.t('echo.calendar.edit_event', { defaultValue: 'Edit event' })
+						: $i18n.t('echo.calendar.new_event', { defaultValue: 'New event' })}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.common.close')}
+					onclick={() => (show = false)}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-					{#each calendars.filter((c) => c.id !== '__scheduled_tasks__') as cal (cal.id)}
-						<option value={cal.id}>{cal.name}</option>
-					{/each}
-				</select>
+					<Icon name="x" className="size-4" />
+				</button>
 			</div>
 
-			<!-- Date / Time -->
-			<div>
-				<div class="mb-1 text-xs text-gray-500">{$i18n.t('When')}</div>
-				<div class="flex items-center gap-2 text-sm flex-wrap">
-					<input
-						type="date"
-						class="bg-transparent outline-hidden dark:scheme-dark"
-						bind:value={startDate}
-						aria-label={$i18n.t('Start date')}
-					/>
-					{#if !allDay}
-						<input
-							type="time"
-							class="bg-transparent outline-hidden dark:scheme-dark"
-							bind:value={startTime}
-							aria-label={$i18n.t('Start time')}
-						/>
-						<span class="text-gray-300 dark:text-gray-600">–</span>
-						<input
-							type="time"
-							class="bg-transparent outline-hidden dark:scheme-dark"
-							bind:value={endTime}
-							aria-label={$i18n.t('End time')}
-						/>
-					{/if}
-					<label class="flex items-center gap-1.5 cursor-pointer text-xs text-gray-400 ml-auto">
-						<input type="checkbox" class="accent-blue-500" bind:checked={allDay} />
-						{$i18n.t('All day')}
+			{#if myAttendee}
+				<div class="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-gray-50 px-3 py-2 text-xs dark:bg-gray-800">
+					<span class="mr-1 font-medium">RSVP:</span>
+					{#each ['accepted', 'tentative', 'declined'] as status (status)}
+						<button
+							type="button"
+							onclick={() => void sendRsvp(status as RsvpStatus)}
+							class="rounded-md border px-2 py-0.5 {myAttendee.status === status
+								? 'border-gray-900 bg-gray-900 text-white dark:border-gray-100 dark:bg-gray-100 dark:text-gray-900'
+								: 'border-gray-300 dark:border-gray-600'}"
+						>
+							{status}
+						</button>
+					{/each}
+				</div>
+			{/if}
+
+			<form
+				class="flex flex-col gap-3 text-xs"
+				onsubmit={(e) => {
+					e.preventDefault();
+					void submit();
+				}}
+			>
+				<label for="event-title" class="flex flex-col gap-1">
+					<span class="font-medium">{$i18n.t('echo.calendar.event_title', { defaultValue: 'Title' })}</span>
+					<input id="event-title" name="event_title" type="text" bind:value={title} required class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950" />
+				</label>
+
+				<div class="grid gap-3 sm:grid-cols-2">
+					<label for="event-calendar" class="flex flex-col gap-1">
+						<span class="font-medium">{$i18n.t('echo.calendar.calendar_label', { defaultValue: 'Calendar' })}</span>
+						<select id="event-calendar" name="event_calendar_id" bind:value={calendarId} class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950">
+							{#each writableCalendars as cal (cal.id)}
+								<option value={cal.id}>{cal.name}</option>
+							{/each}
+						</select>
+					</label>
+
+					<label for="event-alert" class="flex flex-col gap-1">
+						<span class="font-medium">{$i18n.t('echo.calendar.alert_label', { defaultValue: 'Alert' })}</span>
+						<select id="event-alert" name="event_alert_minutes" bind:value={alertMinutes} class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950">
+							<option value="-1">{$i18n.t('echo.calendar.alert_none', { defaultValue: 'None' })}</option>
+							<option value="0">{$i18n.t('echo.calendar.alert_at_start', { defaultValue: 'At time of event' })}</option>
+							<option value="5">5 min</option>
+							<option value="10">10 min</option>
+							<option value="30">30 min</option>
+							<option value="60">1 h</option>
+						</select>
 					</label>
 				</div>
-			</div>
 
-			<!-- Location -->
-			<div>
-				<div id="event-location-label" class="mb-1 text-xs text-gray-500">
-					{$i18n.t('Location')}
+				<label for="event-all-day" class="inline-flex cursor-pointer items-center gap-2">
+					<input id="event-all-day" name="event_all_day" type="checkbox" bind:checked={allDay} class="size-4 rounded border-gray-300 accent-gray-900" />
+					<span>{$i18n.t('echo.calendar.all_day', { defaultValue: 'All day' })}</span>
+				</label>
+
+				<div class="grid gap-3 sm:grid-cols-2">
+					<label for="event-start" class="flex flex-col gap-1">
+						<span class="font-medium">{$i18n.t('echo.calendar.start_label', { defaultValue: 'Start' })}</span>
+						<input id="event-start" name="event_start" type="datetime-local" bind:value={startStr} required class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950" />
+					</label>
+					<label for="event-end" class="flex flex-col gap-1">
+						<span class="font-medium">{$i18n.t('echo.calendar.end_label', { defaultValue: 'End' })}</span>
+						<input id="event-end" name="event_end" type="datetime-local" bind:value={endStr} class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950" />
+					</label>
 				</div>
-				<input
-					aria-labelledby="event-location-label"
-					class="w-full text-sm bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-					placeholder={$i18n.t('Add location')}
-					bind:value={location}
-				/>
-			</div>
 
-			<!-- Reminder -->
-			<div>
-				<div id="event-reminder-label" class="mb-1 text-xs text-gray-500">
-					{$i18n.t('Reminder')}
+				<label for="event-location" class="flex flex-col gap-1">
+					<span class="font-medium">{$i18n.t('echo.calendar.location_label', { defaultValue: 'Location' })}</span>
+					<input id="event-location" name="event_location" type="text" bind:value={location} class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950" />
+				</label>
+
+				<label for="event-rrule" class="flex flex-col gap-1">
+					<span class="font-medium">{$i18n.t('echo.calendar.rrule_label', { defaultValue: 'Recurrence (RRULE, optional)' })}</span>
+					<input id="event-rrule" name="event_rrule" type="text" bind:value={rrule} placeholder="RRULE:FREQ=WEEKLY;BYDAY=MO" class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 font-mono dark:border-gray-700 dark:bg-gray-950" />
+				</label>
+
+				<label for="event-description" class="flex flex-col gap-1">
+					<span class="font-medium">{$i18n.t('echo.calendar.description_label', { defaultValue: 'Description' })}</span>
+					<textarea id="event-description" name="event_description" rows={3} bind:value={description} class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-950"></textarea>
+				</label>
+
+				<div class="flex flex-col gap-1">
+					<span class="font-medium">{$i18n.t('echo.calendar.attendees_label', { defaultValue: 'Attendees' })}</span>
+					<MemberSelector bind:selected={attendees} inputId="event-attendee-search" inputName="event_attendee_search" />
 				</div>
-				<select
-					aria-labelledby="event-reminder-label"
-					class="w-full text-sm bg-transparent outline-hidden cursor-pointer"
-					bind:value={alertMinutes}
-				>
-					<option value={-1}>{$i18n.t('None')}</option>
-					<option value={0}>{$i18n.t('At time of event')}</option>
-					<option value={5}>{$i18n.t('5 minutes before')}</option>
-					<option value={10}>{$i18n.t('10 minutes before')}</option>
-					<option value={15}>{$i18n.t('15 minutes before')}</option>
-					<option value={30}>{$i18n.t('30 minutes before')}</option>
-					<option value={60}>{$i18n.t('1 hour before')}</option>
-				</select>
-			</div>
 
-			<!-- Repeat -->
-			<div>
-				<div id="event-repeat-label" class="mb-1 text-xs text-gray-500">{$i18n.t('Repeat')}</div>
-				<select
-					aria-labelledby="event-repeat-label"
-					class="w-full text-sm bg-transparent outline-hidden cursor-pointer"
-					bind:value={repeatFrequency}
-				>
-					<option value="">{$i18n.t('No Repeat')}</option>
-					<option value="daily">{$i18n.t('Daily')}</option>
-					<option value="weekdays">{$i18n.t('Monday – Friday')}</option>
-					<option value="weekly">{$i18n.t('Weekly')}</option>
-					<option value="monthly">{$i18n.t('Monthly')}</option>
-					<option value="yearly">{$i18n.t('Yearly')}</option>
-				</select>
-			</div>
-
-			<!-- Description -->
-			<div>
-				<div id="event-description-label" class="mb-1 text-xs text-gray-500">
-					{$i18n.t('Description')}
-				</div>
-				<textarea
-					aria-labelledby="event-description-label"
-					class="w-full text-sm bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700 resize-none min-h-[4rem]"
-					placeholder={$i18n.t('Add description')}
-					bind:value={description}
-					rows="3"
-				></textarea>
-			</div>
-		</div>
-
-		<div class="flex items-center justify-between px-4 pb-3 pt-1 gap-2">
-			<div class="flex items-center gap-0.5 flex-1 min-w-0">
-				{#if event && !event.meta?.automation_id}
-					<button
-						class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 disabled:opacity-60 dark:text-gray-400 dark:hover:bg-gray-850 dark:hover:text-white"
-						type="button"
-						on:click={() => (showDeleteConfirmDialog = true)}
-						disabled={loading}
-					>
-						{$i18n.t('Delete')}
-					</button>
+				{#if errorMsg}
+					<p class="text-xs text-red-600 dark:text-red-400">{errorMsg}</p>
 				{/if}
-			</div>
 
-			<div class="flex items-center gap-2 shrink-0">
-				<button
-					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 disabled:opacity-60 dark:text-gray-400 dark:hover:bg-gray-850 dark:hover:text-white"
-					type="button"
-					on:click={close}
-				>
-					{$i18n.t('Cancel')}
-				</button>
-				<button
-					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white disabled:cursor-not-allowed"
-					on:click={submitHandler}
-					type="button"
-					disabled={loading}
-				>
-					{event && !event.meta?.automation_id ? $i18n.t('Save') : $i18n.t('Create')}
-					{#if loading}
-						<span class="shrink-0"><Spinner className="size-3" /></span>
-					{/if}
-				</button>
-			</div>
+				<div class="flex items-center justify-between gap-2 pt-2">
+					<div>
+						{#if event}
+							<button type="button" disabled={saving} onclick={() => void remove()} class="rounded-lg border border-red-200 px-3 py-1.5 text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400">
+								{$i18n.t('echo.common.delete')}
+							</button>
+						{/if}
+					</div>
+					<div class="flex gap-2">
+						<button type="button" onclick={() => (show = false)} class="rounded-lg border border-gray-200 px-3 py-1.5 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
+							{$i18n.t('echo.common.cancel')}
+						</button>
+						<button type="submit" disabled={saving} class="rounded-lg bg-gray-900 px-4 py-1.5 font-medium text-white hover:bg-black disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900">
+							{$i18n.t('echo.common.save')}
+						</button>
+					</div>
+				</div>
+			</form>
 		</div>
 	</div>
-</Modal>
-
-<DeleteConfirmDialog
-	bind:show={showDeleteConfirmDialog}
-	title={$i18n.t('Delete Event')}
-	message={$i18n.t('This action cannot be undone. Do you wish to continue?')}
-	on:confirm={deleteHandler}
-/>
+{/if}

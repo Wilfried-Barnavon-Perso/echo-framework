@@ -1,525 +1,215 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import HotkeyHint from '$lib/components/common/HotkeyHint.svelte';
-	import { createEventDispatcher, getContext, onMount, tick } from 'svelte';
-
-	import { goto } from '$app/navigation';
-	import { fade, slide } from 'svelte/transition';
-
-	import { getUsage } from '$lib/apis';
-	import { getLogoutRedirectUrl, getSessionUser, userSignOut } from '$lib/apis/auths';
-
-	import { showSettings, mobile, showSidebar, user, config, settings } from '$lib/stores';
-
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
-
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import { getContext, type Snippet } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import { getSessionUser, userSignOut } from '$lib/apis/auths';
+	import { SOVEREIGN_THEMES, WEBUI_API_BASE_URL } from '$lib/constants';
+	import { theme, user } from '$lib/stores';
+	import { setTheme } from '$lib/utils/theme';
+	import { safeImageUrl } from '$lib/utils/safeImageUrl';
+	import type { SovereignTheme } from '$lib/types';
+	import Icon from '$lib/components/icons/Icon.svelte';
 	import UserStatusModal from './UserStatusModal.svelte';
-	import Emoji from '$lib/components/common/Emoji.svelte';
-	import CalendarIcon from './icons/Calendar.svelte';
-	import ClockIcon from './icons/Clock.svelte';
-	import EmojiFaceIcon from './icons/EmojiFace.svelte';
-	import LogOutIcon from './icons/LogOut.svelte';
-	import PinIcon from './icons/Pin.svelte';
-	import PinSlashIcon from './icons/PinSlash.svelte';
-	import Settings from '$lib/components/icons/Settings.svelte';
-	import KeyIcon from './icons/Key.svelte';
-	import UserIcon from './icons/User.svelte';
-	import WorkspaceIcon from './icons/Workspace.svelte';
-	import XMarkIcon from './icons/XMark.svelte';
-	import { updateUserStatus, updateUserSettings } from '$lib/apis/users';
-	import { toast } from 'svelte-sonner';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	export let show = false;
-	let confirmSignOut = false;
+	let {
+		show = $bindable(false),
+		onOpenSettings,
+		children
+	}: {
+		show?: boolean;
+		onOpenSettings?: () => void;
+		children?: Snippet;
+	} = $props();
+
+	let statusModalOpen = $state(false);
+
+	const themeIcon = (value: SovereignTheme): 'monitor' | 'sun' | 'moon' => {
+		if (value === 'light') return 'sun';
+		if (value === 'system') return 'monitor';
+		return 'moon';
+	};
+
+	const themeLabelKey = (value: SovereignTheme): string => {
+		switch (value) {
+			case 'light':
+				return 'echo.shell.user_menu.theme_light';
+			case 'dark':
+				return 'echo.shell.user_menu.theme_dark';
+			case 'oled-dark':
+				return 'echo.shell.user_menu.theme_oled';
+			default:
+				return 'echo.shell.user_menu.theme_system';
+		}
+	};
+
+	const purgeServiceWorkerCaches = async (): Promise<void> => {
+		if (typeof navigator === 'undefined' || !navigator.serviceWorker) return;
+		const controller = navigator.serviceWorker.controller;
+		if (controller) {
+			controller.postMessage({ type: 'PURGE_CACHES' });
+		}
+		try {
+			const reg = await navigator.serviceWorker.ready;
+			reg.active?.postMessage({ type: 'PURGE_CACHES' });
+		} catch {
+			// Ignorer si aucun Service Worker actif.
+		}
+	};
+
 	const signOut = async () => {
-		const res = await userSignOut();
-		localStorage.removeItem('token');
-		location.href = getLogoutRedirectUrl(res?.redirect_url);
 		show = false;
+		await purgeServiceWorkerCaches();
+		try {
+			await userSignOut();
+		} finally {
+			if (typeof localStorage !== 'undefined') {
+				localStorage.removeItem('token');
+			}
+			location.href = '/auth';
+		}
 	};
-	export let role = '';
 
-	export let profile = false;
-	export let help = false;
-
-	export let className = 'w-[15rem]';
-	export let align = 'end';
-
-	export let showActiveUsers = true;
-
-	let showUserStatusModal = false;
-	let shiftKey = false;
-
-	const dispatch = createEventDispatcher();
-
-	const DEFAULT_PINNED_ITEMS = ['workspace'];
-
-	$: pinnedItems = ($settings?.pinnedMenuItems ?? DEFAULT_PINNED_ITEMS).filter(
-		(id: string) => id !== 'notes' && id !== 'playground'
+	const avatarUrl = $derived(
+		$user?.profile_image_url?.startsWith('data:')
+			? $user.profile_image_url
+			: $user?.id
+				? `${WEBUI_API_BASE_URL}/users/${encodeURIComponent($user.id)}/profile/image`
+				: '/user.png'
 	);
-
-	const isPinned = (id: string) => {
-		return pinnedItems.includes(id);
-	};
-
-	const togglePin = async (id: string) => {
-		let updated;
-		if (isPinned(id)) {
-			updated = pinnedItems.filter((item) => item !== id);
-		} else {
-			updated = [...pinnedItems, id];
-		}
-		await settings.set({ ...$settings, pinnedMenuItems: updated });
-		await updateUserSettings(localStorage.token, { ui: { pinnedMenuItems: updated } });
-	};
-
-	let usage = null;
-	const getUsageInfo = async () => {
-		const res = await getUsage(localStorage.token).catch((error) => {
-			console.error('Error fetching usage info:', error);
-		});
-
-		if (res) {
-			usage = res;
-		} else {
-			usage = null;
-		}
-	};
-
-	const handleDropdownChange = (state) => {
-		dispatch('change', state);
-
-		// Fetch usage info when dropdown opens, if user has permission
-		if (state && ($config?.features?.enable_public_active_users_count || role === 'admin')) {
-			getUsageInfo();
-		}
-	};
 </script>
 
-<svelte:window
-	on:keydown={(e) => {
-		if (e.key === 'Shift') shiftKey = true;
-	}}
-	on:keyup={(e) => {
-		if (e.key === 'Shift') shiftKey = false;
-	}}
-	on:blur={() => {
-		shiftKey = false;
-	}}
-/>
-
 <UserStatusModal
-	bind:show={showUserStatusModal}
+	bind:show={statusModalOpen}
 	onSave={async () => {
-		user.set(await getSessionUser(localStorage.token));
+		const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+		try {
+			user.set(await getSessionUser(token));
+		} catch {
+			// Ignore transient refresh failure.
+		}
 	}}
 />
 
-<Dropdown bind:show onOpenChange={handleDropdownChange} {align}>
-	<slot />
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && show) {
+			show = false;
+		}
+	}}
+/>
 
-	<div slot="content">
-		<DropdownMenu className="{className} font-sans text-xs">
-			{#if $user}
-				<div>
-					<button
-						role="menuitem"
-						class="flex h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-xs w-full hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none text-left"
-						type="button"
-						on:click={async () => {
-							show = false;
-							await showSettings.set('account');
+<div class="relative">
+	<button
+		type="button"
+		aria-haspopup="menu"
+		aria-expanded={show}
+		onclick={() => (show = !show)}
+		class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-800"
+	>
+		{#if children}
+			{@render children()}
+		{:else}
+			<img
+				src={safeImageUrl(avatarUrl)}
+				alt=""
+				class="size-6 shrink-0 rounded-full object-cover"
+			/>
+			<span class="min-w-0 flex-1 truncate font-medium text-gray-800 dark:text-gray-100">
+				{$user?.name || $user?.email || $i18n.t('echo.shell.user_menu.account')}
+			</span>
+		{/if}
+	</button>
 
-							if ($mobile) {
-								await tick();
-								showSidebar.set(false);
-							}
-						}}
-					>
-						<div class="self-center shrink-0 size-4.5 flex items-center justify-center">
-							<img
-								src={$user?.profile_image_url?.startsWith('data:')
-									? $user.profile_image_url
-									: `${WEBUI_API_BASE_URL}/users/${$user.id}/profile/image`}
-								on:error={(e) => {
-									const img = e.currentTarget as HTMLImageElement;
-									if (!img.dataset.fallback) {
-										img.dataset.fallback = '1';
-										img.src = '/user.png';
-									}
-								}}
-								alt=""
-								class="size-4.5 rounded-full object-cover"
-							/>
-						</div>
-						<div class="self-center min-w-0 flex-1 truncate">{$user.name}</div>
-
-						{#if showActiveUsers && ($config?.features?.enable_public_active_users_count || role === 'admin') && usage?.user_count}
-							<Tooltip
-								content={usage?.model_ids && usage?.model_ids.length > 0
-									? `${$i18n.t('Running')}: ${usage.model_ids.join(', ')} ✨`
-									: $i18n.t('Active Users')}
-							>
-								<div
-									class="ml-auto flex shrink-0 items-center justify-end gap-1 rounded-full px-1.5 py-0.5 text-[0.6875rem] leading-none text-gray-500 dark:text-gray-400"
-									on:mouseenter={() => {
-										if ($config?.features?.enable_public_active_users_count || role === 'admin') {
-											getUsageInfo();
-										}
-									}}
-								>
-									<span class="size-1.5 rounded-full bg-green-500" />
-									<span>{usage.user_count}</span>
-								</div>
-							</Tooltip>
-						{/if}
-					</button>
+	{#if show}
+		<div
+			role="menu"
+			class="absolute bottom-full left-0 z-50 mb-1 w-60 rounded-xl border border-gray-200 bg-white p-1.5 text-xs shadow-xl dark:border-gray-700 dark:bg-gray-900"
+		>
+			<div class="px-2 py-1.5">
+				<div class="truncate font-semibold text-gray-900 dark:text-gray-100">
+					{$user?.name || $user?.email}
 				</div>
-			{/if}
-
-			{#if profile}
-				{#if $user?.status_emoji || $user?.status_message}
-					<div class="user-menu-status">
-						<div
-							class="user-menu-row flex items-center w-full rounded-xl hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition-colors"
-						>
-							<button
-								role="menuitem"
-								class="flex flex-1 min-w-0 h-[1.6875rem] gap-2 rounded-xl px-2 cursor-pointer select-none text-xs items-center text-left"
-								type="button"
-								on:click={() => {
-									show = false;
-									showUserStatusModal = true;
-								}}
-							>
-								{#if $user?.status_emoji}
-									<div class="self-center shrink-0 size-4.5 flex items-center justify-center">
-										<Emoji className="size-3.5" shortCode={$user?.status_emoji} />
-									</div>
-								{/if}
-
-								<Tooltip
-									content={$user?.status_message}
-									className="self-center line-clamp-2 flex-1 text-left"
-								>
-									{$user?.status_message}
-								</Tooltip>
-							</button>
-
-							<div class="self-center mr-2">
-								<Tooltip content={$i18n.t('Clear status')}>
-									<button
-										role="menuitem"
-										aria-label={$i18n.t('Clear status')}
-										class="flex size-5 items-center justify-center"
-										type="button"
-										on:click={async (e) => {
-											e.preventDefault();
-											e.stopPropagation();
-											e.stopImmediatePropagation();
-
-											const res = await updateUserStatus(localStorage.token, {
-												status_emoji: '',
-												status_message: ''
-											});
-
-											if (res) {
-												toast.success($i18n.t('Status cleared successfully'));
-												user.set(await getSessionUser(localStorage.token));
-											} else {
-												toast.error($i18n.t('Failed to clear status'));
-											}
-										}}
-									>
-										<XMarkIcon className="size-3.5 opacity-50" strokeWidth="1.5" />
-									</button>
-								</Tooltip>
-							</div>
-						</div>
-					</div>
-				{:else}
-					<div class="user-menu-status">
-						<button
-							role="menuitem"
-							class="w-full h-[1.6875rem] gap-2 rounded-xl px-2 hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none text-xs flex items-center text-left"
-							type="button"
-							on:click={() => {
-								show = false;
-								showUserStatusModal = true;
-							}}
-						>
-							<div class="self-center shrink-0 size-4.5 flex items-center justify-center">
-								<EmojiFaceIcon className="size-3.5" strokeWidth="1.5" />
-							</div>
-							<div class="self-center truncate">{$i18n.t('Update your status')}</div>
-						</button>
-					</div>
+				{#if $user?.email}
+					<div class="truncate text-[0.7rem] text-gray-500">{$user.email}</div>
 				{/if}
-			{/if}
+			</div>
 
-			{#if profile}
-				<hr class="border-gray-50/30 dark:border-gray-800/30 my-0.5 mx-1 p-0" />
-			{/if}
+			<hr class="my-1 border-gray-200 dark:border-gray-800" />
 
-			{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.knowledge || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools || $user?.permissions?.workspace?.skills}
-				<div
-					class="user-menu-row flex items-center w-full rounded-xl hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition-colors"
-				>
-					<a
-						role="menuitem"
-						href="/workspace"
-						draggable="false"
-						class="flex flex-1 min-w-0 h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none"
-						on:click={async (e) => {
-							if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
-							e.preventDefault();
-							show = false;
-							goto('/workspace');
-							if ($mobile) {
-								await tick();
-								showSidebar.set(false);
-							}
-						}}
-					>
-						<div class="self-center">
-							<WorkspaceIcon className="size-3.5" strokeWidth="1.5" />
-						</div>
-						<div class="self-center truncate">{$i18n.t('Workspace')}</div>
-					</a>
-					{#if shiftKey}
-						<Tooltip
-							content={pinnedItems.includes('workspace')
-								? $i18n.t('Unpin from Sidebar')
-								: $i18n.t('Pin to Sidebar')}
-						>
-							<button
-								aria-label={pinnedItems.includes('workspace')
-									? $i18n.t('Unpin from Sidebar')
-									: $i18n.t('Pin to Sidebar')}
-								role="menuitem"
-								type="button"
-								class="p-1 mr-1 rounded-lg hover:bg-gray-100/60 dark:hover:bg-gray-700/60 transition"
-								on:click|preventDefault|stopPropagation={() => togglePin('workspace')}
-							>
-								{#if pinnedItems.includes('workspace')}
-									<PinSlashIcon className="size-3.5" strokeWidth="1.5" />
-								{:else}
-									<PinIcon className="size-3.5" strokeWidth="1.5" />
-								{/if}
-							</button>
-						</Tooltip>
-					{/if}
-				</div>
-			{/if}
+			<button
+				type="button"
+				role="menuitem"
+				onclick={() => {
+					show = false;
+					statusModalOpen = true;
+				}}
+				class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800"
+			>
+				<Icon name="sparkles" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.user_menu.update_status')}</span>
+			</button>
 
-			{#if $config?.features?.enable_calendar && ($user?.role === 'admin' || $user?.permissions?.features?.calendar)}
-				<div
-					class="user-menu-row flex items-center w-full rounded-xl hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition-colors"
-				>
-					<a
-						role="menuitem"
-						href="/calendar"
-						draggable="false"
-						class="flex flex-1 min-w-0 h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none"
-						on:click={async (e) => {
-							if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
-							e.preventDefault();
-							show = false;
-							goto('/calendar');
-							if ($mobile) {
-								await tick();
-								showSidebar.set(false);
-							}
-						}}
-					>
-						<div class="self-center">
-							<CalendarIcon className="size-3.5" strokeWidth="1.5" />
-						</div>
-						<div class="self-center truncate">{$i18n.t('Calendar')}</div>
-					</a>
-					{#if shiftKey}
-						<Tooltip
-							content={pinnedItems.includes('calendar')
-								? $i18n.t('Unpin from Sidebar')
-								: $i18n.t('Pin to Sidebar')}
-						>
-							<button
-								aria-label={pinnedItems.includes('calendar')
-									? $i18n.t('Unpin from Sidebar')
-									: $i18n.t('Pin to Sidebar')}
-								role="menuitem"
-								type="button"
-								class="p-1 mr-1 rounded-lg hover:bg-gray-100/60 dark:hover:bg-gray-700/60 transition"
-								on:click|preventDefault|stopPropagation={() => togglePin('calendar')}
-							>
-								{#if pinnedItems.includes('calendar')}
-									<PinSlashIcon className="size-3.5" strokeWidth="1.5" />
-								{:else}
-									<PinIcon className="size-3.5" strokeWidth="1.5" />
-								{/if}
-							</button>
-						</Tooltip>
-					{/if}
-				</div>
-			{/if}
+			<button
+				type="button"
+				role="menuitem"
+				onclick={() => {
+					show = false;
+					onOpenSettings?.();
+				}}
+				class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800"
+			>
+				<Icon name="settings" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.user_menu.settings')}</span>
+			</button>
 
-			{#if $config?.features?.enable_automations && ($user?.role === 'admin' || $user?.permissions?.features?.automations)}
-				<div
-					class="user-menu-row flex items-center w-full rounded-xl hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition-colors"
-				>
-					<a
-						role="menuitem"
-						href="/automations"
-						draggable="false"
-						class="flex flex-1 min-w-0 h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] cursor-pointer select-none"
-						on:click={async (e) => {
-							if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
-							e.preventDefault();
-							show = false;
-							goto('/automations');
-							if ($mobile) {
-								await tick();
-								showSidebar.set(false);
-							}
-						}}
-					>
-						<div class="self-center">
-							<ClockIcon className="size-3.5" strokeWidth="1.5" />
-						</div>
-						<div class="self-center truncate">{$i18n.t('Automations')}</div>
-					</a>
-					{#if shiftKey}
-						<Tooltip
-							content={pinnedItems.includes('automations')
-								? $i18n.t('Unpin from Sidebar')
-								: $i18n.t('Pin to Sidebar')}
-						>
-							<button
-								aria-label={pinnedItems.includes('automations')
-									? $i18n.t('Unpin from Sidebar')
-									: $i18n.t('Pin to Sidebar')}
-								role="menuitem"
-								type="button"
-								class="p-1 mr-1 rounded-lg hover:bg-gray-100/60 dark:hover:bg-gray-700/60 transition"
-								on:click|preventDefault|stopPropagation={() => togglePin('automations')}
-							>
-								{#if pinnedItems.includes('automations')}
-									<PinSlashIcon className="size-3.5" strokeWidth="1.5" />
-								{:else}
-									<PinIcon className="size-3.5" strokeWidth="1.5" />
-								{/if}
-							</button>
-						</Tooltip>
-					{/if}
-				</div>
-			{/if}
-
-			{#if help}
-				<hr class="border-gray-50/30 dark:border-gray-800/30 my-0.5 mx-1 p-0" />
-
-				<!-- {$i18n.t('Help')} -->
-
-				<button
-					role="menuitem"
-					class="flex h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] w-full hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none"
-					type="button"
-					id="chat-share-button"
-					on:click={async () => {
-						show = false;
-						showSettings.set('shortcuts');
-
-						if ($mobile) {
-							await tick();
-							showSidebar.set(false);
-						}
-					}}
-				>
-					<div class="self-center">
-						<KeyIcon className="size-3.5" />
-					</div>
-					<div class=" self-center truncate">{$i18n.t('Keyboard')}</div>
-					<HotkeyHint name="showShortcuts" className="ms-auto" />
-				</button>
-			{/if}
-
-			<hr class="border-gray-50/30 dark:border-gray-800/30 my-0.5 mx-1 p-0" />
-
-			{#if role === 'admin'}
+			{#if $user?.role === 'admin'}
 				<a
-					role="menuitem"
 					href="/admin"
-					draggable="false"
-					class="flex h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] w-full hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none"
-					on:click={async (e) => {
-						if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) {
-							return;
-						}
-						e.preventDefault();
-						show = false;
-						goto('/admin');
-						if ($mobile) {
-							await tick();
-							showSidebar.set(false);
-						}
-					}}
+					role="menuitem"
+					onclick={() => (show = false)}
+					class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-					<div class="self-center">
-						<UserIcon className="size-3.5" strokeWidth="1.5" />
-					</div>
-					<div class=" self-center truncate">{$i18n.t('Admin Panel')}</div>
+					<Icon name="user" className="size-3.5" />
+					<span>{$i18n.t('echo.shell.user_menu.admin_panel')}</span>
 				</a>
 			{/if}
 
-			<button
-				role="menuitem"
-				class="flex h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] w-full hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none"
-				type="button"
-				on:click={async () => {
-					show = false;
+			<hr class="my-1 border-gray-200 dark:border-gray-800" />
 
-					await showSettings.set(true);
-
-					if ($mobile) {
-						await tick();
-						showSidebar.set(false);
-					}
-				}}
-			>
-				<div class="self-center">
-					<Settings className="size-3.5" strokeWidth="1.5" />
+			<div class="px-2 py-1">
+				<div class="mb-1 text-[0.65rem] font-semibold uppercase tracking-wide text-gray-500">
+					{$i18n.t('echo.shell.user_menu.theme_label')}
 				</div>
-				<div class=" self-center truncate">{$i18n.t('Settings')}</div>
-				<HotkeyHint name="openSettings" className="ms-auto" />
-			</button>
+				<div class="grid grid-cols-2 gap-1">
+					{#each SOVEREIGN_THEMES as option (option)}
+						<button
+							type="button"
+							onclick={() => setTheme(option)}
+							class="flex items-center gap-1.5 rounded-md border px-2 py-1 text-[0.7rem] transition {$theme === option
+								? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+								: 'border-gray-200 text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800'}"
+						>
+							<Icon name={themeIcon(option)} className="size-3" />
+							<span class="truncate">{$i18n.t(themeLabelKey(option))}</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<hr class="my-1 border-gray-200 dark:border-gray-800" />
 
 			<button
-				role="menuitem"
-				class="flex h-[1.6875rem] items-center gap-2 rounded-xl px-2 text-[0.8125rem] w-full hover:bg-gray-50/60 dark:hover:bg-gray-800/60 transition cursor-pointer select-none"
 				type="button"
-				on:click={async () => {
-					const { hasChatViewDrafts } = await import('$lib/stores/chatViewStates');
-					if (hasChatViewDrafts()) confirmSignOut = true;
-					else await signOut();
-				}}
+				role="menuitem"
+				onclick={() => void signOut()}
+				class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
 			>
-				<div class="self-center">
-					<LogOutIcon className="size-3.5" strokeWidth="1.5" />
-				</div>
-				<div class=" self-center truncate">{$i18n.t('Sign Out')}</div>
+				<Icon name="logout" className="size-3.5" />
+				<span>{$i18n.t('echo.shell.user_menu.sign_out')}</span>
 			</button>
-		</DropdownMenu>
-	</div>
-</Dropdown>
-
-<ConfirmDialog
-	bind:show={confirmSignOut}
-	title={$i18n.t('Unsaved changes')}
-	message={$i18n.t('Discard unsaved file edits and sign out?')}
-	confirmLabel={$i18n.t('Sign Out')}
-	on:confirm={signOut}
-/>
+		</div>
+	{/if}
+</div>

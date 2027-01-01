@@ -35,7 +35,7 @@ from fastapi import HTTPException
 
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = REPO_ROOT / "14-owui-libs"
-ROUTERS_DIR = REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers"
+ROUTERS_DIR = REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers"
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
@@ -150,19 +150,19 @@ def _seed_kv_token(
 
 def _load_engine_auth_helpers():
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    runtime_mod = types.ModuleType("open_webui.echo.runtime")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    runtime_mod = types.ModuleType("echo_server.echo.runtime")
     runtime_mod.ensure_echo_sys_path = lambda: None
-    identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+    identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
     identity_mod.ensure_user_identity_db = lambda uid, *_a, **_kw: echo_db_schema.ensure_db(
         echo_paths.get_echo_identity_db_path(uid),
         echo_db_schema.DB_KIND_IDENTITY,
     )
     stubs = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.runtime": runtime_mod,
-        "open_webui.echo.identity_bridge": identity_mod,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.runtime": runtime_mod,
+        "echo_server.echo.identity_bridge": identity_mod,
     }
     spec = importlib.util.spec_from_file_location(
         "test_vertex_engine_auth_helpers",

@@ -857,11 +857,11 @@ class TestSideChatFastApiRouter(_SideChatTestMixin, unittest.TestCase):
 
     def test_main_py_mounts_side_chat_router(self) -> None:
         main_src = (
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "main.py"
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo_mount.py"
         ).read_text(encoding="utf-8")
         self.assertIn("side_chat as echo_side_chat_router", main_src)
         self.assertIn(
-            "app.include_router(echo_side_chat_router.router, prefix='/echo/v1/side-chat', tags=['echo-side-chat'])",
+            '(echo_side_chat_router.router, "/echo/v1/side-chat", ["echo-side-chat"])',
             main_src,
         )
 
@@ -875,9 +875,9 @@ class TestSideChatFastApiRouter(_SideChatTestMixin, unittest.TestCase):
         )
 
         fake_ow = types.ModuleType("open_webui")
-        fake_echo = types.ModuleType("open_webui.echo")
-        fake_http_utils = types.ModuleType("open_webui.echo.http_utils")
-        fake_runtime = types.ModuleType("open_webui.echo.runtime")
+        fake_echo = types.ModuleType("echo_server.echo")
+        fake_http_utils = types.ModuleType("echo_server.echo.http_utils")
+        fake_runtime = types.ModuleType("echo_server.echo.runtime")
 
         fake_user = SimpleNamespace(id="u_test", email="u@test.local", name="Test", role="user")
 
@@ -900,17 +900,17 @@ class TestSideChatFastApiRouter(_SideChatTestMixin, unittest.TestCase):
         fake_runtime.ensure_echo_sys_path = lambda: None
 
         router_path = (
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "side_chat.py"
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "side_chat.py"
         )
-        spec = importlib.util.spec_from_file_location("open_webui.echo.routers.side_chat", router_path)
+        spec = importlib.util.spec_from_file_location("echo_server.echo.routers.side_chat", router_path)
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
 
         patched_mods = {
             "open_webui": fake_ow,
-            "open_webui.echo": fake_echo,
-            "open_webui.echo.http_utils": fake_http_utils,
-            "open_webui.echo.runtime": fake_runtime,
+            "echo_server.echo": fake_echo,
+            "echo_server.echo.http_utils": fake_http_utils,
+            "echo_server.echo.runtime": fake_runtime,
         }
         _missing = object()
         saved_mods = {k: sys.modules.get(k, _missing) for k in patched_mods}

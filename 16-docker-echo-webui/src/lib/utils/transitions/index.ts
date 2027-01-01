@@ -1,3 +1,7 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 import { cubicOut } from 'svelte/easing';
 import type { TransitionConfig } from 'svelte/transition';
 
@@ -7,42 +11,27 @@ type FlyAndScaleParams = {
 	duration?: number;
 };
 
-const defaultFlyAndScaleParams = { y: -8, start: 0.95, duration: 200 };
+const DEFAULT_PARAMS = { y: -8, start: 0.95, duration: 200 };
+
+const scaleConversion = (
+	value: number,
+	[minA, maxA]: [number, number],
+	[minB, maxB]: [number, number]
+): number => ((value - minA) / (maxA - minA)) * (maxB - minB) + minB;
 
 export const flyAndScale = (node: Element, params?: FlyAndScaleParams): TransitionConfig => {
-	const style = getComputedStyle(node);
-	const transform = style.transform === 'none' ? '' : style.transform;
-	const withDefaults = { ...defaultFlyAndScaleParams, ...params };
-
-	const scaleConversion = (valueA: number, scaleA: [number, number], scaleB: [number, number]) => {
-		const [minA, maxA] = scaleA;
-		const [minB, maxB] = scaleB;
-
-		const percentage = (valueA - minA) / (maxA - minA);
-		const valueB = percentage * (maxB - minB) + minB;
-
-		return valueB;
-	};
-
-	const styleToString = (style: Record<string, number | string | undefined>): string => {
-		return Object.keys(style).reduce((str, key) => {
-			if (style[key] === undefined) return str;
-			return str + `${key}:${style[key]};`;
-		}, '');
-	};
+	const transform = getComputedStyle(node).transform;
+	const baseTransform = transform === 'none' ? '' : `${transform} `;
+	const merged = { ...DEFAULT_PARAMS, ...params };
 
 	return {
-		duration: withDefaults.duration ?? 200,
+		duration: merged.duration,
 		delay: 0,
+		easing: cubicOut,
 		css: (t) => {
-			const y = scaleConversion(t, [0, 1], [withDefaults.y, 0]);
-			const scale = scaleConversion(t, [0, 1], [withDefaults.start, 1]);
-
-			return styleToString({
-				transform: `${transform} translate3d(0, ${y}px, 0) scale(${scale})`,
-				opacity: t
-			});
-		},
-		easing: cubicOut
+			const y = scaleConversion(t, [0, 1], [merged.y, 0]);
+			const scale = scaleConversion(t, [0, 1], [merged.start, 1]);
+			return `transform:${baseTransform}translate3d(0, ${y}px, 0) scale(${scale});opacity:${t};`;
+		}
 	};
 };

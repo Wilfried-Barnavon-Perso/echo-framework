@@ -11,7 +11,6 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -148,7 +147,7 @@ def _load_chats_module():
     sa_sql_expr.bindparam = lambda *a, **kw: None
 
     owui_pkg = types.ModuleType("open_webui")
-    env_stub = types.ModuleType("open_webui.env")
+    env_stub = types.ModuleType("echo_server.env")
     env_stub.ENABLE_ADMIN_CHAT_ACCESS = False
 
     internal_pkg = types.ModuleType("open_webui.internal")
@@ -198,7 +197,7 @@ def _load_chats_module():
             "sqlalchemy.sql": sa_sql,
             "sqlalchemy.sql.expression": sa_sql_expr,
             "open_webui": owui_pkg,
-            "open_webui.env": env_stub,
+            "echo_server.env": env_stub,
             "open_webui.internal": internal_pkg,
             "open_webui.internal.db": db_stub,
             "open_webui.models": models_pkg,
@@ -702,90 +701,59 @@ class TestEchoStorageProvider(unittest.TestCase, IsolatedCodexTestMixin):
 
 
 class TestChatsDetachFilesFromChat(unittest.IsolatedAsyncioTestCase):
-    """Test point 6 : models/chats.py ChatTable.detach_files_from_chat."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.chats_mod = _load_chats_module()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cleanup_loaded_modules("echo_test_models_chats")
+    """Test point 6 : echo_host_store.HostChats.detach_files_from_chat sur SQLite WAL réel."""
 
     async def test_detach_files_from_chat_deletes_chat_files_and_updates_chat_json(self) -> None:
-        executed_queries = []
+        import contextlib
+        import sqlite3
+        import echo_host_store as hs
 
-        class _FakeResult:
-            def __init__(self, ids):
-                self._ids = ids
-
-            def scalars(self):
-                return types.SimpleNamespace(all=lambda: self._ids)
-
-        class _FakeAsyncSession:
-            def __init__(self, chat_obj):
-                self.chat_obj = chat_obj
-                self.committed = False
-                self.bind = types.SimpleNamespace(
-                    dialect=types.SimpleNamespace(name="postgresql")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "webui.db"
+            hs.ensure_webui_db_schema(db_path)
+            with mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(db_path)}, clear=False):
+                await hs.HostChats.insert_new_chat(
+                    "c1",
+                    "u1",
+                    hs.HostChatForm(
+                        chat={
+                            "title": "Test",
+                            "history": {"messages": {"m1": {"content": "preserved"}}},
+                            "files": [
+                                {"id": "f1", "name": "a.txt"},
+                                {"type": "file", "file": {"id": "f2", "name": "b.txt"}},
+                                {"id": "f3", "name": "keep.txt"},
+                                "raw_entry",
+                            ],
+                        }
+                    ),
                 )
-
-            async def execute(self, stmt):
-                executed_queries.append(stmt)
-                if getattr(stmt, "kind", None) == "select":
-                    return _FakeResult(["f1"])
-                return _FakeResult([])
-
-            async def get(self, model, key, **kwargs):
-                return self.chat_obj
-
-            async def commit(self):
-                self.committed = True
-
-        fake_chat = types.SimpleNamespace(
-            id="c1",
-            chat={
-                "history": {"messages": {"m1": {"content": "preserved"}}},
-                "files": [
-                    {"id": "f1", "name": "a.txt"},
-                    {"type": "file", "file": {"id": "f2", "name": "b.txt"}},
-                    {"id": "f3", "name": "keep.txt"},
-                    "raw_entry",
-                ],
-            },
-        )
-        session_db_ctx = _FakeAsyncSession(fake_chat)
-        session_tx = _FakeAsyncSession(fake_chat)
-
-        @asynccontextmanager
-        async def _fake_db_ctx(db=None):
-            yield session_db_ctx
-
-        @asynccontextmanager
-        async def _fake_async_db():
-            yield session_tx
-
-        table = self.chats_mod.ChatTable()
-        self.chats_mod.flag_modified.reset_mock()
-
-        with (
-            mock.patch.object(self.chats_mod, "get_async_db_context", _fake_db_ctx),
-            mock.patch.object(self.chats_mod, "get_async_db", _fake_async_db),
-        ):
-            detached = await table.detach_files_from_chat("c1", ["f1", "f2", "f1", " "])
-
-        self.assertEqual(detached, ["f1", "f2"])
-        self.assertTrue(session_db_ctx.committed)
-        self.assertTrue(session_tx.committed)
-        delete_stmts = [q for q in executed_queries if getattr(q, "kind", None) == "delete"]
-        self.assertEqual(len(delete_stmts), 1)
-        self.assertIs(delete_stmts[0].target, self.chats_mod.ChatFile)
-        self.assertEqual(
-            fake_chat.chat["files"],
-            [{"id": "f3", "name": "keep.txt"}, "raw_entry"],
-        )
-        self.assertEqual(fake_chat.chat["history"]["messages"]["m1"]["content"], "preserved")
-        self.chats_mod.flag_modified.assert_called_once_with(fake_chat, "chat")
+                with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+                    conn.execute(
+                        "INSERT INTO file (id, user_id, filename, created_at, updated_at) VALUES ('f1', 'u1', 'a.txt', 1, 1)"
+                    )
+                    conn.execute(
+                        "INSERT INTO file (id, user_id, filename, created_at, updated_at) VALUES ('f2', 'u1', 'b.txt', 1, 1)"
+                    )
+                    conn.execute(
+                        "INSERT INTO chat_file (id, user_id, chat_id, file_id, created_at, updated_at) VALUES ('cf1', 'u1', 'c1', 'f1', 1, 1)"
+                    )
+                    conn.execute(
+                        "INSERT INTO chat_file (id, user_id, chat_id, file_id, created_at, updated_at) VALUES ('cf2', 'u1', 'c1', 'f2', 1, 1)"
+                    )
+                    conn.commit()
+                detached = await hs.HostChats.detach_files_from_chat("c1", ["f1", "f2", "f1", " "])
+                self.assertEqual(detached, ["f1", "f2"])
+                updated = await hs.HostChats.get_chat_by_id("c1")
+                self.assertEqual(
+                    updated.chat["files"],
+                    [{"id": "f3", "name": "keep.txt"}, "raw_entry"],
+                )
+                with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+                    remaining = conn.execute(
+                        "SELECT file_id FROM chat_file WHERE chat_id = 'c1'"
+                    ).fetchall()
+                self.assertEqual(remaining, [])
 
 
 class TestCodexRouterHttp(unittest.IsolatedAsyncioTestCase, IsolatedCodexTestMixin):

@@ -175,11 +175,11 @@ def _load_lot2_modules(access_grants_cls: Any, auth_user_provider: Any = None):
 
     owui_pkg = types.ModuleType("open_webui")
     owui_pkg.__path__ = []
-    env_stub = types.ModuleType("open_webui.env")
+    env_stub = types.ModuleType("echo_server.env")
     env_stub.ENABLE_ADMIN_CHAT_ACCESS = False
     env_stub.WEBUI_AUTH_TRUSTED_EMAIL_HEADER = ""
 
-    constants_stub = types.ModuleType("open_webui.constants")
+    constants_stub = types.ModuleType("echo_server.constants")
     constants_stub.ERROR_MESSAGES = types.SimpleNamespace(
         ACCESS_PROHIBITED="Access prohibited",
         NOT_FOUND="Session introuvable.",
@@ -254,23 +254,23 @@ def _load_lot2_modules(access_grants_cls: Any, auth_user_provider: Any = None):
             return await auth_user_provider()
         return types.SimpleNamespace(id="u_default", role="user", name="Default")
 
-    auth_stub = types.ModuleType("open_webui.utils.auth")
+    auth_stub = types.ModuleType("echo_server.auth")
     auth_stub.VERIFIED_USER_ROLES = {"user", "admin"}
     auth_stub.bearer_security = lambda *a, **kw: None
     auth_stub.get_current_user = _default_user
     auth_stub.get_verified_user = _default_user
     auth_stub.get_verified_user_by_token = mock.AsyncMock(return_value=None)
 
-    echo_pkg = types.ModuleType("open_webui.echo")
+    echo_pkg = types.ModuleType("echo_server.echo")
     echo_pkg.__path__ = []
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     stubs.update(
         {
             "open_webui": owui_pkg,
-            "open_webui.env": env_stub,
-            "open_webui.constants": constants_stub,
+            "echo_server.env": env_stub,
+            "echo_server.constants": constants_stub,
             "open_webui.internal": internal_pkg,
             "open_webui.internal.db": db_stub,
             "open_webui.models": models_pkg,
@@ -285,9 +285,9 @@ def _load_lot2_modules(access_grants_cls: Any, auth_user_provider: Any = None):
             "open_webui.models.shared_chats": shared_chats_stub,
             "open_webui.utils": utils_pkg,
             "open_webui.utils.misc": misc_stub,
-            "open_webui.utils.auth": auth_stub,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.runtime": runtime_stub,
+            "echo_server.auth": auth_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.runtime": runtime_stub,
         }
     )
 
@@ -309,23 +309,24 @@ def _load_lot2_modules(access_grants_cls: Any, auth_user_provider: Any = None):
         return mod
 
     try:
-        chats_mod = _exec(
-            "open_webui.models.chats",
-            BACKEND_DIR / "open_webui" / "models" / "chats.py",
+        import echo_host_store
+
+        chats_mod = types.SimpleNamespace(
+            Chats=echo_host_store.HostChats,
+            is_channel_chat=echo_host_store.is_channel_chat,
         )
         http_utils_mod = _exec(
-            "open_webui.echo.http_utils",
-            BACKEND_DIR / "open_webui" / "echo" / "http_utils.py",
+            "echo_server.echo.http_utils",
+            BACKEND_DIR / "echo_server" / "echo" / "http_utils.py",
         )
         wm_mod = _exec(
-            "open_webui.echo.routers.wm",
-            BACKEND_DIR / "open_webui" / "echo" / "routers" / "wm.py",
+            "echo_server.echo.routers.wm",
+            BACKEND_DIR / "echo_server" / "echo" / "routers" / "wm.py",
         )
     except Exception:
         for k in (
-            "open_webui.models.chats",
-            "open_webui.echo.http_utils",
-            "open_webui.echo.routers.wm",
+            "echo_server.echo.http_utils",
+            "echo_server.echo.routers.wm",
         ):
             sys.modules.pop(k, None)
         for k in missing:
@@ -336,9 +337,8 @@ def _load_lot2_modules(access_grants_cls: Any, auth_user_provider: Any = None):
 
     def _cleanup() -> None:
         for k in (
-            "open_webui.models.chats",
-            "open_webui.echo.http_utils",
-            "open_webui.echo.routers.wm",
+            "echo_server.echo.http_utils",
+            "echo_server.echo.routers.wm",
         ):
             sys.modules.pop(k, None)
         for k in missing:
@@ -543,39 +543,43 @@ class TestChatsAccessAndResolveAuthorizedOwner(unittest.TestCase):
                     parent.grants.get((user_id, resource_type, resource_id, permission), False)
                 )
 
+        self.grants_cls = _FakeAccessGrants
         self.chats_mod, self.http_utils_mod, self.wm_mod, cleanup = _load_lot2_modules(
             _FakeAccessGrants
         )
         self.addCleanup(cleanup)
 
     def test_is_channel_chat_and_sidebar_list_exclusion_filter(self) -> None:
+        import echo_host_store as hs
+
         self.assertTrue(self.chats_mod.is_channel_chat({"is_channel": True}))
         self.assertFalse(self.chats_mod.is_channel_chat({"is_channel": False}))
         self.assertFalse(self.chats_mod.is_channel_chat({"is_channel": "true"}))
         self.assertFalse(self.chats_mod.is_channel_chat({}))
         self.assertFalse(self.chats_mod.is_channel_chat(None))
 
-        class _DummyResult:
-            def all(self):
-                return []
-
-        class _CapturingSession:
-            def __init__(self) -> None:
-                self.stmts: List[Any] = []
-
-            async def execute(self, stmt: Any):
-                self.stmts.append(stmt)
-                return _DummyResult()
-
         async def _run() -> None:
-            sess = _CapturingSession()
-            await self.chats_mod.Chats.get_chat_list_by_user_id("uid_wil", db=sess)
-            await self.chats_mod.Chats.get_chat_title_id_list_by_user_id("uid_wil", db=sess)
-            self.assertEqual(len(sess.stmts), 2)
-            for stmt in sess.stmts:
-                clauses = [getattr(c, "desc_str", str(c)) for c in stmt.where_clauses]
-                self.assertIn("Chat.meta['internal'].as_boolean().is_not(True)", clauses)
-                self.assertIn("Chat.meta['is_channel'].as_boolean().is_not(True)", clauses)
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / "webui.db"
+                with mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(db_path)}, clear=False):
+                    hs.ensure_webui_db_schema(db_path)
+                    await hs.HostChats.insert_new_chat(
+                        "priv_1", "uid_wil", hs.HostChatForm(chat={"title": "Privé"}), internal_meta={}
+                    )
+                    await hs.HostChats.insert_new_chat(
+                        "chan_1",
+                        "uid_wil",
+                        hs.HostChatForm(chat={"title": "Canal"}),
+                        internal_meta={"is_channel": True},
+                    )
+                    await hs.HostChats.insert_new_chat(
+                        "int_1",
+                        "uid_wil",
+                        hs.HostChatForm(chat={"title": "Interne"}),
+                        internal_meta={"internal": True},
+                    )
+                    rows = await hs.HostChats.get_chat_list_by_user_id("uid_wil")
+                    self.assertEqual([r.id for r in rows], ["priv_1"])
 
         asyncio.run(_run())
 
@@ -615,18 +619,29 @@ class TestChatsAccessAndResolveAuthorizedOwner(unittest.TestCase):
         async def _run() -> None:
             import echo_host_store
 
-            with mock.patch.object(
-                self.chats_mod.Chats, "get_chat_by_id", side_effect=_fake_get_chat_by_id
-            ), mock.patch.object(
-                self.chats_mod.Chats, "get_chat_metadata_by_id", side_effect=_fake_get_chat_by_id
-            ), mock.patch.object(
-                self.chats_mod, "is_channel_chat", wraps=self.chats_mod.is_channel_chat
-            ), mock.patch.object(
+            def _sync_has_access(conn, user_id, resource_type, resource_id, permission="read"):
+                self.grant_calls.append(
+                    {
+                        "user_id": user_id,
+                        "resource_type": resource_type,
+                        "resource_id": resource_id,
+                        "permission": permission,
+                    }
+                )
+                return bool(
+                    self.grants.get((user_id, resource_type, resource_id, permission), False)
+                )
+
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            db_path = Path(tmp.name) / "webui.db"
+            echo_host_store.ensure_webui_db_schema(db_path)
+            with mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(db_path)}, clear=False), mock.patch.object(
                 echo_host_store.HostChats, "get_chat_by_id", side_effect=_fake_get_chat_by_id
             ), mock.patch.object(
                 echo_host_store.HostChats, "get_chat_metadata_by_id", side_effect=_fake_get_chat_by_id
             ), mock.patch.object(
-                echo_host_store.HostChats, "has_chat_access", side_effect=self.chats_mod.Chats.has_chat_access
+                echo_host_store.HostAccessGrants, "_has_access_conn", side_effect=_sync_has_access
             ):
                 # Vérification directe Chats.has_chat_access
                 self.assertTrue(
@@ -739,6 +754,7 @@ class TestWmGetChatSnapshotMaskingAndHydration(unittest.TestCase):
                     parent.grants.get((user_id, resource_type, resource_id, permission), False)
                 )
 
+        self.grants_cls = _FakeAccessGrants
         self.chats_mod, self.http_utils_mod, self.wm_mod, cleanup = _load_lot2_modules(
             _FakeAccessGrants
         )
@@ -813,16 +829,21 @@ class TestWmGetChatSnapshotMaskingAndHydration(unittest.TestCase):
         async def _run() -> None:
             import echo_host_store
 
-            with mock.patch.object(
-                self.chats_mod.Chats, "get_chat_by_id", new=mock.AsyncMock(return_value=channel_chat)
-            ), mock.patch.object(
-                self.chats_mod.Chats, "get_chat_metadata_by_id", new=mock.AsyncMock(return_value=channel_chat)
-            ), mock.patch.object(
+            def _sync_has_access(conn, user_id, resource_type, resource_id, permission="read"):
+                return bool(
+                    self.grants.get((user_id, resource_type, resource_id, permission), False)
+                )
+
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            db_path = Path(tmp.name) / "webui.db"
+            echo_host_store.ensure_webui_db_schema(db_path)
+            with mock.patch.dict(os.environ, {"ECHO_WEBUI_DB_PATH": str(db_path)}, clear=False), mock.patch.object(
                 echo_host_store.HostChats, "get_chat_by_id", new=mock.AsyncMock(return_value=channel_chat)
             ), mock.patch.object(
                 echo_host_store.HostChats, "get_chat_metadata_by_id", new=mock.AsyncMock(return_value=channel_chat)
             ), mock.patch.object(
-                echo_host_store.HostChats, "has_chat_access", side_effect=self.chats_mod.Chats.has_chat_access
+                echo_host_store.HostAccessGrants, "_has_access_conn", side_effect=_sync_has_access
             ), mock.patch.object(
                 self.wm_mod, "get_window_manager", return_value=wm
             ), mock.patch.object(

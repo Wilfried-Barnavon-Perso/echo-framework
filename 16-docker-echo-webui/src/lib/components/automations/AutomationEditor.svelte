@@ -1,458 +1,250 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { formatSchedule } from '$lib/utils/schedule';
-	import { onMount, onDestroy, getContext, tick } from 'svelte';
-	import { toast } from 'svelte-sonner';
+	import { getContext, onMount } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
-
-	import dayjs from 'dayjs';
-	import localizedFormat from 'dayjs/plugin/localizedFormat';
-	import type i18nType from '$lib/i18n';
-
-	import { WEBUI_NAME, folders } from '$lib/stores';
-	import { echoChannelsList, refreshEchoChannels } from '$lib/stores/echo';
-	import { getFolders } from '$lib/apis/folders';
-
+	import { toast } from 'svelte-sonner';
 	import {
+		deleteAutomation,
 		getAutomationById,
-		toggleAutomationById,
-		runAutomationById,
-		deleteAutomationById,
+		getAutomationRunById,
 		getAutomationRuns,
+		runAutomation,
+		toggleAutomation,
 		type AutomationResponse,
 		type AutomationRunModel
 	} from '$lib/apis/automations';
+	import { dateFromNs, humanizeRrule } from '$lib/utils/schedule';
+	import Badge from '$lib/components/common/Badge.svelte';
+	import ConfirmDialog from '$lib/components/chat/ConfirmDialog.svelte';
+	import EchoAutomationModal from './EchoAutomationModal.svelte';
 
-	import AutomationModal from '$lib/components/AutomationModal.svelte';
-	import AutomationItemHeaderActions from '$lib/components/automations/AutomationItemHeaderActions.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
+	const RUNS_PAGE_SIZE = 50;
 
-	dayjs.extend(localizedFormat);
+	let { automationId }: { automationId: string } = $props();
 
-	const i18n: typeof i18nType = getContext('i18n');
-	const automationsLayout: any = getContext('automationsLayout');
+	let automation = $state<AutomationResponse | null>(null);
+	let runs = $state<AutomationRunModel[]>([]);
+	let selectedRun = $state<AutomationRunModel | null>(null);
+	let hasMoreRuns = $state(false);
+	let loading = $state(true);
+	let loadingMore = $state(false);
+	let showEditModal = $state(false);
+	let showDeleteConfirm = $state(false);
 
-	export let automation: AutomationResponse;
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
 
-	let is_active = automation.is_active;
-
-	let loading = false;
-	let showDeleteConfirm = false;
-	let showEditModal = false;
-
-	let runs: AutomationRunModel[] = [];
-	let linkedRun: AutomationRunModel | null = null;
-	$: visibleRuns =
-		linkedRun && !runs.some((run) => run.id === linkedRun?.id)
-			? [...runs, linkedRun].sort((a, b) => b.created_at - a.created_at)
-			: runs;
-	let linkedRunId = '';
-	let alive = true;
-	onDestroy(() => {
-		alive = false;
-	});
-	$: if (($page.url.searchParams.get('run') ?? '') !== linkedRunId) {
-		linkedRunId = $page.url.searchParams.get('run') ?? '';
-		void revealRun(linkedRunId);
-	}
-	async function revealRun(id: string) {
-		linkedRun = null;
-		if (!id) return;
-		try {
-			const response = await fetch(
-				`${WEBUI_API_BASE_URL}/automations/${encodeURIComponent(automation.id)}/runs/${encodeURIComponent(id)}`,
-				{ headers: { Authorization: `Bearer ${localStorage.token}` } }
-			);
-			if (!response.ok) throw new Error($i18n.t('Run not found'));
-			const run = await response.json();
-			if (!alive || linkedRunId !== id) return;
-			linkedRun = run;
-			await tick();
-			document.getElementById('inbox-automation-run')?.scrollIntoView({ block: 'center' });
-		} catch (error) {
-			if (alive && linkedRunId === id) toast.error(String(error));
-		}
-	}
-	let runsLoading = false;
-	let hasMoreRuns = true;
-	let runsPage = 0;
-	let foldersLoaded = false;
-	let channelsLoaded = false;
-
-	const ensureFolders = async () => {
-		if (foldersLoaded || ($folders ?? []).length > 0) return;
-		const res = await getFolders(localStorage.token).catch(() => null);
-		if (res) folders.set(res);
-		foldersLoaded = true;
+	const statusTone = (status: string): 'success' | 'danger' | 'warning' | 'info' | 'neutral' => {
+		if (status === 'success') return 'success';
+		if (status === 'error') return 'danger';
+		if (status === 'running') return 'info';
+		if (status === 'queued') return 'warning';
+		return 'neutral';
 	};
 
-	const ensureChannels = async () => {
-		if (channelsLoaded || ($echoChannelsList ?? []).length > 0) return;
-		await refreshEchoChannels().catch(() => null);
-		channelsLoaded = true;
-	};
-
-	const getFolderName = (folderId: string | null): string =>
-		folderId
-			? (($folders ?? []).find((folder) => folder.id === folderId)?.name ?? $i18n.t('None'))
-			: $i18n.t('None');
-
-	const getDestinationName = (): string => {
-		const target = automation.data.target;
-		if (target?.type === 'channel') {
-			const channel = ($echoChannelsList ?? []).find((c) => c.channel_id === target.channel_id);
-			const title = automation.target_chat_title || channel?.title;
-			return title ? `#${title}` : $i18n.t('Channel');
-		}
-		return automation.folder_id
-			? `${$i18n.t('Folder')}: ${getFolderName(automation.folder_id)}`
-			: $i18n.t('New chat');
-	};
-
-	const formatTime = (ts: number | null): string => {
-		if (!ts) return '-';
-		return new Date(ts / 1_000_000).toLocaleString($i18n.language, {
-			month: 'short',
-			day: 'numeric',
-			hour: '2-digit',
-			minute: '2-digit'
-		});
-	};
-
-	const formatNextRun = (ts: number | null): string => {
-		if (!ts) return $i18n.t('Not scheduled');
-		const d = dayjs(ts / 1_000_000).locale($i18n.language);
-		if (d.isSame(dayjs().locale($i18n.language), 'day'))
-			return `${$i18n.t('Today at')} ${d.format('LT')}`;
-		return d.format('L LT');
-	};
-
-	const toggleHandler = async () => {
-		const previousState = automation.is_active;
-		const res = await toggleAutomationById(localStorage.token, automation.id).catch((err) => {
-			toast.error(`${err}`);
-			return null;
-		});
-		if (res) {
-			is_active = res.is_active;
-			automation = res;
-		} else {
-			is_active = previousState;
-		}
-	};
-
-	const runNowHandler = async () => {
-		if (loading) return;
+	const loadAll = async () => {
 		loading = true;
-		const res = await runAutomationById(localStorage.token, automation.id).catch((err) => {
-			toast.error(`${err}`);
-			return null;
-		});
-		if (res) {
-			automation = res;
-			toast.success($i18n.t('Automation triggered'));
-			setTimeout(() => loadRuns(false), 2000);
-		}
-		loading = false;
-	};
-
-	const editSavedHandler = async () => {
-		const updated = await getAutomationById(localStorage.token, automation.id).catch((err) => {
-			toast.error(`${err}`);
-			return null;
-		});
-
-		if (updated) {
-			automation = updated;
-			is_active = updated.is_active;
-			await loadRuns();
-		}
-	};
-
-	const deleteHandler = async () => {
-		const res = await deleteAutomationById(localStorage.token, automation.id).catch((err) => {
-			toast.error(`${err}`);
-			return null;
-		});
-		if (res) {
-			toast.success($i18n.t(`Deleted {{name}}`, { name: automation.name }));
-			goto('/automations');
-		}
-	};
-
-	const loadRuns = async (loadMore = false) => {
-		if (runsLoading || (!hasMoreRuns && loadMore)) return;
-
-		runsLoading = true;
-
-		if (!loadMore) {
-			runsPage = 0;
-			hasMoreRuns = true;
-		}
-
 		try {
-			const fetchedRuns =
-				(await getAutomationRuns(localStorage.token, automation.id, runsPage * 50, 50)) ?? [];
-			if (loadMore) {
-				runs = [...runs, ...fetchedRuns];
+			const token = getToken();
+			const [auto, firstRuns] = await Promise.all([
+				getAutomationById(token, automationId),
+				getAutomationRuns(token, automationId, 0, RUNS_PAGE_SIZE)
+			]);
+			automation = auto;
+			runs = firstRuns;
+			hasMoreRuns = firstRuns.length >= RUNS_PAGE_SIZE;
+
+			const requestedRunId = $page.url.searchParams.get('run');
+			if (requestedRunId) {
+				const local = firstRuns.find((r) => r.id === requestedRunId);
+				selectedRun = local ?? (await getAutomationRunById(token, automationId, requestedRunId).catch(() => null));
 			} else {
-				runs = fetchedRuns;
+				selectedRun = firstRuns[0] ?? null;
 			}
-
-			if (fetchedRuns.length < 50) {
-				hasMoreRuns = false;
-			}
-			runsPage++;
-		} catch {
-			if (!loadMore) runs = [];
-		}
-		runsLoading = false;
-	};
-
-	const onScroll = (e: Event) => {
-		const target = e.target as HTMLElement;
-		if (target.scrollTop + target.clientHeight >= target.scrollHeight - 50) {
-			if (!runsLoading && hasMoreRuns) {
-				loadRuns(true);
-			}
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		} finally {
+			loading = false;
 		}
 	};
 
-	onMount(async () => {
-		is_active = automation.is_active;
+	const loadMoreRuns = async () => {
+		loadingMore = true;
+		try {
+			const next = await getAutomationRuns(getToken(), automationId, runs.length, RUNS_PAGE_SIZE);
+			runs = [...runs, ...next];
+			hasMoreRuns = next.length >= RUNS_PAGE_SIZE;
+		} finally {
+			loadingMore = false;
+		}
+	};
 
-		await ensureFolders();
-		await ensureChannels();
-		await loadRuns();
+	const handleToggle = async () => {
+		if (!automation) return;
+		try {
+			automation = await toggleAutomation(getToken(), automation.id);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		}
+	};
+
+	const handleRun = async () => {
+		if (!automation) return;
+		try {
+			automation = await runAutomation(getToken(), automation.id);
+			toast.success($i18n.t('echo.automations.run_started', { defaultValue: 'Run queued.' }));
+			await loadAll();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		}
+	};
+
+	const confirmDelete = async () => {
+		if (!automation) return;
+		try {
+			await deleteAutomation(getToken(), automation.id);
+			await goto('/automations');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : $i18n.t('echo.common.error'));
+		}
+	};
+
+	onMount(() => {
+		void loadAll();
 	});
-
-	$: if (automation) {
-		automationsLayout?.setHeader({
-			itemName: automation.name,
-			actions: AutomationItemHeaderActions,
-			actionProps: {
-				isActive: is_active,
-				loading,
-				toggleHandler,
-				runNowHandler,
-				editHandler: () => (showEditModal = true),
-				deleteHandler: () => (showDeleteConfirm = true)
-			}
-		});
-	}
 </script>
 
-<svelte:head>
-	<!-- LICENSE covers this Open WebUI browser-title identifier.
-	Do not alter, remove, obscure, or replace it except as LICENSE permits:
-	https://docs.openwebui.com/license. -->
-	<title>{automation.name || $i18n.t('Automation')} / {$WEBUI_NAME}</title>
-</svelte:head>
-
-<DeleteConfirmDialog
-	bind:show={showDeleteConfirm}
-	title={$i18n.t('Delete automation?')}
-	on:confirm={deleteHandler}
->
-	<div class="text-sm text-gray-500 truncate">
-		{$i18n.t('This will delete')} <span class="">{automation.name}</span>.
-	</div>
-</DeleteConfirmDialog>
-
-<AutomationModal bind:show={showEditModal} {automation} on:save={editSavedHandler} />
-
-<div class="h-full overflow-y-auto scrollbar-hidden">
-	<div class="pb-1 px-1">
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Status')}
-			</span>
-			<span
-				class="flex min-w-0 items-center gap-1.5 text-xs {is_active
-					? 'text-emerald-700 dark:text-emerald-400'
-					: 'text-gray-600 dark:text-gray-400'}"
-			>
-				<svg class="size-1.5 shrink-0" viewBox="0 0 6 6" fill="currentColor" aria-hidden="true">
-					<circle cx="3" cy="3" r="3" />
-				</svg>
-				{is_active ? $i18n.t('Active') : $i18n.t('Paused')}
-			</span>
-		</div>
-
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Schedule')}
-			</span>
-			<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-				{formatSchedule(automation.data.rrule, $i18n)}
-			</span>
-		</div>
-
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Destination')}
-			</span>
-			{#if automation.data.target?.type === 'existing_chat' || (automation.data.target?.type === 'persistent_chat' && automation.data.target?.chat_id)}
-				{#if automation.target_chat_exists === false}
-					<span
-						class="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400"
-					>
-						{$i18n.t('echo.automation.target_chat_deleted')}
-					</span>
-				{:else}
-					<button
-						type="button"
-						class="min-w-0 truncate text-xs text-gray-700 hover:underline dark:text-gray-300"
-						on:click={() => goto(`/c/${automation.data.target?.chat_id}`)}
-					>
-						{automation.data.target?.type === 'persistent_chat'
-							? `${$i18n.t('echo.automation.dedicated_chat')}: `
-							: ''}{automation.target_chat_title || $i18n.t('echo.automation.existing_chat')}
-					</button>
-				{/if}
-			{:else if automation.data.target?.type === 'channel'}
-				{#if automation.target_chat_exists === false}
-					<span
-						class="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400"
-					>
-						{$i18n.t('echo.automation.target_channel_deleted')}
-					</span>
-				{:else}
-					<button
-						type="button"
-						class="min-w-0 truncate text-xs text-gray-700 hover:underline dark:text-gray-300"
-						on:click={() => goto(`/c/${automation.data.target?.channel_id}`)}
-					>
-						{getDestinationName()}
-					</button>
-				{/if}
-			{:else if automation.data.target?.type === 'persistent_chat'}
-				<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-					{$i18n.t('echo.automation.dedicated_chat_first_run')}{automation.folder_id
-						? ` · ${getFolderName(automation.folder_id)}`
-						: ''}
-				</span>
-			{:else}
-				<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-					{getDestinationName()}
-				</span>
-			{/if}
-		</div>
-
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Model')}
-			</span>
-			<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-				{automation.data.model_id}
-			</span>
-		</div>
-
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Next run')}
-			</span>
-			<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-				{formatNextRun(automation.next_runs?.[0] ?? automation.next_run_at)}
-			</span>
-		</div>
-
-		<div class="flex h-7 items-center px-3">
-			<span class="w-24 shrink-0 text-[0.6875rem] text-gray-400 dark:text-gray-500">
-				{$i18n.t('Last run')}
-			</span>
-			<span class="min-w-0 truncate text-xs text-gray-700 dark:text-gray-300">
-				{automation.last_run_at ? formatNextRun(automation.last_run_at) : $i18n.t('Never')}
-			</span>
-		</div>
-	</div>
-
-	<hr class="my-1.5 border-gray-50/60 dark:border-gray-850/25" />
-
-	<div class="px-4 py-2">
-		<div class="mb-2 text-[0.6875rem] text-gray-400 dark:text-gray-500">{$i18n.t('Prompt')}</div>
-		<div
-			class="whitespace-pre-wrap font-mono text-xs leading-relaxed text-gray-700 dark:text-gray-300"
+<div class="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4">
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<a
+			href="/automations"
+			class="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
 		>
-			{automation.data.prompt}
-		</div>
+			{$i18n.t('echo.prompts.back', { defaultValue: 'Back' })}
+		</a>
+		{#if automation}
+			<div class="flex items-center gap-2 text-xs">
+				<button type="button" onclick={() => void handleRun()} class="rounded-lg bg-gray-900 px-3 py-1.5 font-medium text-white hover:bg-black dark:bg-gray-100 dark:text-gray-900">
+					{$i18n.t('echo.automations.run_now', { defaultValue: 'Run' })}
+				</button>
+				<button type="button" onclick={() => void handleToggle()} class="rounded-lg border border-gray-200 px-3 py-1.5 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
+					{automation.is_active
+						? $i18n.t('echo.automations.pause', { defaultValue: 'Pause' })
+						: $i18n.t('echo.automations.resume', { defaultValue: 'Resume' })}
+				</button>
+				<button type="button" onclick={() => (showEditModal = true)} class="rounded-lg border border-gray-200 px-3 py-1.5 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
+					{$i18n.t('echo.prompts.edit', { defaultValue: 'Edit' })}
+				</button>
+				<button type="button" onclick={() => (showDeleteConfirm = true)} class="rounded-lg border border-red-200 px-3 py-1.5 text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400">
+					{$i18n.t('echo.common.delete')}
+				</button>
+			</div>
+		{/if}
 	</div>
 
-	<hr class="my-1.5 border-gray-50/60 dark:border-gray-850/25" />
-
-	<div class="px-4 py-2">
-		<div class="mb-1 text-[0.6875rem] text-gray-400 dark:text-gray-500">{$i18n.t('Runs')}</div>
-		<div class="overflow-y-auto scrollbar-hidden" on:scroll={onScroll}>
-			{#if runsLoading && visibleRuns.length === 0}
-				<div class="flex justify-center py-8">
-					<Spinner className="size-4" />
-				</div>
-			{:else if visibleRuns.length === 0}
-				<div class="py-2 text-[0.6875rem] text-gray-400 dark:text-gray-600">
-					{$i18n.t('No runs yet')}
-				</div>
-			{:else}
-				<div>
-					{#each visibleRuns as run}
-						<div
-							id={run.id === linkedRun?.id ? 'inbox-automation-run' : undefined}
-							class="flex h-7 items-center gap-2 text-xs"
-						>
-							<span
-								class="h-1.5 w-1.5 shrink-0 rounded-full {run.status === 'queued'
-									? 'bg-amber-400'
-									: run.status === 'running'
-										? 'bg-sky-500 animate-pulse'
-										: run.status === 'success'
-											? 'bg-emerald-500'
-											: 'bg-red-400'}"
-							></span>
-							<span class="text-gray-500 dark:text-gray-400">{formatTime(run.created_at)}</span>
-							{#if run.status === 'queued'}
-								<span class="text-[0.6875rem] text-amber-600 dark:text-amber-400">
-									{$i18n.t('echo.automation.queued')}
-								</span>
-							{:else if run.status === 'running'}
-								<span class="text-[0.6875rem] text-sky-600 dark:text-sky-400">
-									{$i18n.t('Running')}
-								</span>
-							{/if}
-							{#if run.chat_id}
-								<button
-									class="group flex items-center gap-1 text-[0.6875rem] text-gray-400"
-									on:click={() =>
-										goto(
-											`/c/${run.chat_id?.startsWith('channel:') ? run.chat_id.replace('channel:', '') : run.chat_id}`
-										)}
-									type="button"
-								>
-									<span class="group-hover:underline">
-										{automation.data.target?.type === 'channel' ||
-										run.chat_id?.startsWith('channel:')
-											? $i18n.t('View channel')
-											: $i18n.t('View chat')}
-									</span>
-									<ArrowRight className="size-2.5" strokeWidth="2" />
-								</button>
-							{/if}
-							{#if run.error}
-								<span class="truncate text-[0.6875rem] text-red-400" title={run.error}>
-									{run.error}
-								</span>
-							{/if}
-						</div>
-					{/each}
-
-					{#if runsLoading && runs.length > 0}
-						<div class="flex justify-center py-4">
-							<Spinner className="size-4" />
-						</div>
-					{/if}
+	{#if loading}
+		<p class="py-10 text-center text-xs text-gray-500">{$i18n.t('echo.common.loading')}</p>
+	{:else if !automation}
+		<p class="py-10 text-center text-xs text-gray-500">
+			{$i18n.t('echo.automations.not_found', { defaultValue: 'Automation not found.' })}
+		</p>
+	{:else}
+		<section class="flex flex-col gap-2 rounded-2xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
+			<div class="flex items-center justify-between gap-2">
+				<h1 class="text-base font-semibold text-gray-900 dark:text-gray-100">{automation.name}</h1>
+				<Badge
+					tone={automation.is_active ? 'success' : 'neutral'}
+					content={automation.is_active
+						? $i18n.t('echo.automations.status_active', { defaultValue: 'Active' })
+						: $i18n.t('echo.automations.status_paused', { defaultValue: 'Paused' })}
+				/>
+			</div>
+			<p class="text-xs text-gray-500">{humanizeRrule(automation.data?.rrule ?? '')}</p>
+			<p class="whitespace-pre-wrap rounded-lg bg-gray-50 p-3 font-mono text-xs dark:bg-gray-950">{automation.data?.prompt ?? ''}</p>
+			{#if automation.next_runs && automation.next_runs.length > 0}
+				<div class="text-[11px] text-gray-500">
+					<span class="font-medium">{$i18n.t('echo.automations.upcoming_runs', { defaultValue: 'Upcoming:' })}</span>
+					{automation.next_runs.slice(0, 3).map((ns) => dateFromNs(ns).toLocaleString()).join(' · ')}
 				</div>
 			{/if}
-		</div>
-	</div>
+		</section>
+
+		<section class="grid gap-3 md:grid-cols-[18rem_1fr]">
+			<div class="flex flex-col gap-2 rounded-2xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-900">
+				<h2 class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+					{$i18n.t('echo.automations.runs_title', { defaultValue: 'Execution history' })} ({runs.length})
+				</h2>
+				{#if runs.length === 0}
+					<p class="py-4 text-xs text-gray-500">{$i18n.t('echo.automations.no_runs', { defaultValue: 'No runs yet.' })}</p>
+				{:else}
+					<ul class="flex max-h-96 flex-col gap-1 overflow-y-auto">
+						{#each runs as run (run.id)}
+							<li>
+								<button
+									type="button"
+									onclick={() => (selectedRun = run)}
+									class="flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs {selectedRun?.id === run.id
+										? 'border-gray-900 bg-gray-50 dark:border-gray-100 dark:bg-gray-800'
+										: 'border-gray-200 hover:bg-gray-50 dark:border-gray-800'}"
+								>
+									<span class="truncate text-[11px]">{dateFromNs(run.created_at).toLocaleString()}</span>
+									<Badge tone={statusTone(run.status)} content={run.status} />
+								</button>
+							</li>
+						{/each}
+					</ul>
+					{#if hasMoreRuns}
+						<button
+							type="button"
+							disabled={loadingMore}
+							onclick={() => void loadMoreRuns()}
+							class="rounded-lg border border-gray-200 py-1.5 text-xs hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700"
+						>
+							{$i18n.t('echo.shell.inbox.load_more', { defaultValue: 'Load more' })}
+						</button>
+					{/if}
+				{/if}
+			</div>
+
+			<div class="rounded-2xl border border-gray-200 bg-white p-4 text-xs dark:border-gray-800 dark:bg-gray-900">
+				{#if selectedRun}
+					<div class="flex flex-col gap-2">
+						<div class="flex items-center justify-between gap-2">
+							<span class="font-mono text-gray-500">{selectedRun.id}</span>
+							<Badge tone={statusTone(selectedRun.status)} content={selectedRun.status} />
+						</div>
+						<p class="text-gray-500">{dateFromNs(selectedRun.created_at).toLocaleString()}</p>
+						{#if selectedRun.chat_id}
+							<a href="/c/{encodeURIComponent(selectedRun.chat_id)}" class="inline-flex w-fit rounded-lg border border-gray-200 px-3 py-1.5 font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
+								{$i18n.t('echo.automations.open_chat', { defaultValue: 'Open chat' })}
+							</a>
+						{/if}
+						{#if selectedRun.error}
+							<pre class="whitespace-pre-wrap rounded-lg bg-red-500/10 p-3 font-mono text-[11px] text-red-700 dark:text-red-300">{selectedRun.error}</pre>
+						{/if}
+					</div>
+				{:else}
+					<p class="text-gray-500">{$i18n.t('echo.automations.select_run', { defaultValue: 'Select a run to inspect.' })}</p>
+				{/if}
+			</div>
+		</section>
+	{/if}
 </div>
+
+<EchoAutomationModal
+	bind:show={showEditModal}
+	{automation}
+	onsave={() => void loadAll()}
+/>
+
+<ConfirmDialog
+	bind:show={showDeleteConfirm}
+	title={$i18n.t('echo.automations.delete_title', { defaultValue: 'Delete automation' })}
+	message={automation?.name ?? ''}
+	confirmLabel={$i18n.t('echo.common.delete')}
+	onConfirm={confirmDelete}
+/>

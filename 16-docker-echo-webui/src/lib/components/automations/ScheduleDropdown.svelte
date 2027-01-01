@@ -1,316 +1,208 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import type i18nType from '$lib/i18n';
 	import { getContext } from 'svelte';
-	import dayjs from 'dayjs';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import {
+		SCHEDULE_FREQUENCIES,
+		WEEKDAYS,
+		buildRrule,
+		humanizeRrule,
+		isFutureOnceDate,
+		parseRrule,
+		type ScheduleConfig,
+		type ScheduleFrequency
+	} from '$lib/utils/schedule';
 
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	const i18n: typeof i18nType = getContext('i18n');
+	let {
+		rrule = $bindable('RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0'),
+		idPrefix = 'schedule'
+	}: {
+		rrule?: string;
+		idPrefix?: string;
+	} = $props();
 
-	export let frequency = 'DAILY';
-	export let interval = 1;
-	export let hour = 9;
-	export let minute = 0;
-	export let selectedDays: string[] = [];
-	export let monthDay = 1;
-	export let onceDate = '';
-	export let onceTime = '09:00';
-	export let customRrule = '';
+	let cfg = $state<ScheduleConfig>(parseRrule(rrule));
+	let lastEmitted = $state(rrule);
 
-	export let side: 'top' | 'bottom' = 'top';
-	export let align: 'start' | 'end' = 'start';
-
-	/** Optional callback when any value changes */
-	export let onChange: () => void = () => {};
-
-	let showDropdown = false;
-
-	$: FREQUENCIES = [
-		{ key: 'ONCE', label: $i18n.t('Once') },
-		{ key: 'HOURLY', label: $i18n.t('Hourly') },
-		{ key: 'DAILY', label: $i18n.t('Daily') },
-		{ key: 'WEEKLY', label: $i18n.t('Weekly') },
-		{ key: 'MONTHLY', label: $i18n.t('Monthly') },
-		{ key: 'CUSTOM', label: $i18n.t('Custom') }
-	];
-
-	$: DAYS = [
-		{ key: 'MO', label: $i18n.t('Mo', { context: 'day_of_week' }) },
-		{ key: 'TU', label: $i18n.t('Tu', { context: 'day_of_week' }) },
-		{ key: 'WE', label: $i18n.t('We', { context: 'day_of_week' }) },
-		{ key: 'TH', label: $i18n.t('Th', { context: 'day_of_week' }) },
-		{ key: 'FR', label: $i18n.t('Fr', { context: 'day_of_week' }) },
-		{ key: 'SA', label: $i18n.t('Sa', { context: 'day_of_week' }) },
-		{ key: 'SU', label: $i18n.t('Su', { context: 'day_of_week' }) }
-	];
-
-	let lastVisualFrequency = 'DAILY';
-	let prevFrequency = 'DAILY';
-
-	$: if (frequency !== 'CUSTOM') {
-		lastVisualFrequency = frequency;
-	}
-
-	$: if (frequency === 'ONCE' && !onceDate) {
-		const soon = new Date(Date.now() + 5 * 60_000);
-		onceDate = dayjs(soon).format('YYYY-MM-DD');
-		onceTime = `${String(soon.getHours()).padStart(2, '0')}:${String(soon.getMinutes()).padStart(2, '0')}`;
-	}
-
-	$: {
-		if (frequency === 'CUSTOM' && prevFrequency !== 'CUSTOM') {
-			customRrule = buildVisualRrule();
+	$effect(() => {
+		if (rrule !== lastEmitted) {
+			cfg = parseRrule(rrule);
+			lastEmitted = rrule;
 		}
-		prevFrequency = frequency;
-	}
+	});
 
-	const buildVisualRrule = (): string => {
-		if (lastVisualFrequency === 'ONCE') {
-			const dt = onceDate.replace(/-/g, '') + 'T' + onceTime.replace(/:/g, '') + '00';
-			return `DTSTART:${dt}\nRRULE:FREQ=DAILY;COUNT=1`;
-		}
-		let parts = [`FREQ=${lastVisualFrequency}`];
-		if (interval > 1) parts.push(`INTERVAL=${interval}`);
-		if (lastVisualFrequency === 'WEEKLY' && selectedDays.length) {
-			parts.push(`BYDAY=${selectedDays.join(',')}`);
-		}
-		if (lastVisualFrequency === 'MONTHLY') {
-			parts.push(`BYMONTHDAY=${monthDay}`);
-		}
-		if (['DAILY', 'WEEKLY', 'MONTHLY'].includes(lastVisualFrequency)) {
-			parts.push(`BYHOUR=${hour}`);
-		}
-		parts.push(`BYMINUTE=${minute}`);
-		return `RRULE:${parts.join(';')}`;
+	const emit = () => {
+		const next = buildRrule(cfg);
+		lastEmitted = next;
+		rrule = next;
 	};
 
-	export const buildRrule = (): string => {
-		if (frequency === 'CUSTOM') return customRrule;
-		if (frequency === 'ONCE') {
-			const dt = onceDate.replace(/-/g, '') + 'T' + onceTime.replace(/:/g, '') + '00';
-			return `DTSTART:${dt}\nRRULE:FREQ=DAILY;COUNT=1`;
-		}
-		let parts = [`FREQ=${frequency}`];
-		if (interval > 1) parts.push(`INTERVAL=${interval}`);
-		if (frequency === 'WEEKLY' && selectedDays.length) {
-			parts.push(`BYDAY=${selectedDays.join(',')}`);
-		}
-		if (frequency === 'MONTHLY') {
-			parts.push(`BYMONTHDAY=${monthDay}`);
-		}
-		if (['DAILY', 'WEEKLY', 'MONTHLY'].includes(frequency)) {
-			parts.push(`BYHOUR=${hour}`);
-		}
-		parts.push(`BYMINUTE=${minute}`);
-		return `RRULE:${parts.join(';')}`;
+	const onceInvalid = $derived(cfg.frequency === 'ONCE' && !isFutureOnceDate(cfg.onceDateTime));
+	const summary = $derived(humanizeRrule(rrule));
+
+	const toggleDay = (day: string) => {
+		cfg.byDay = cfg.byDay.includes(day)
+			? cfg.byDay.filter((d) => d !== day)
+			: [...cfg.byDay, day];
+		if (cfg.byDay.length === 0) cfg.byDay = ['MO'];
+		emit();
 	};
 
-	export const parseRrule = (s: string) => {
-		const match = s.match(/DTSTART[^:]*:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/i);
-		// Detect ONCE (COUNT=1 with DTSTART)
-		if (/COUNT=1(?!\d)/.test(s)) {
-			frequency = 'ONCE';
-			if (match) {
-				onceDate = `${match[1]}-${match[2]}-${match[3]}`;
-				onceTime = `${match[4]}:${match[5]}`;
-			}
-			return;
-		}
-		const parts: Record<string, string> = {};
-		s.split(/\s+/)
-			.filter((line) => !line.toUpperCase().startsWith('DTSTART'))
-			.join('')
-			.replace('RRULE:', '')
-			.split(';')
-			.forEach((p) => {
-				const [k, v] = p.split('=');
-				if (k && v) parts[k] = v;
-			});
-		const freq = parts.FREQ || 'DAILY';
-		if (!['HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY'].includes(freq) || parts.COUNT || parts.UNTIL) {
-			frequency = 'CUSTOM';
-			prevFrequency = 'CUSTOM';
-			customRrule = s;
-			return;
-		}
-		frequency = freq;
-		interval = parseInt(parts.INTERVAL || '1');
-		hour = parseInt(parts.BYHOUR || match?.[4] || '9');
-		minute = parseInt(parts.BYMINUTE || match?.[5] || '0');
-		selectedDays = parts.BYDAY ? parts.BYDAY.split(',') : [];
-		monthDay = parseInt(parts.BYMONTHDAY || '1');
+	const setFrequency = (freq: ScheduleFrequency) => {
+		cfg.frequency = freq;
+		if (freq === 'CUSTOM' && !cfg.rawRule) cfg.rawRule = rrule;
+		emit();
 	};
-
-	export const getScheduleLabel = (): string => {
-		if (frequency === 'ONCE') return 'Once';
-		if (frequency === 'HOURLY') return 'Hourly';
-		if (frequency === 'DAILY') return 'Daily';
-		if (frequency === 'WEEKLY') return 'Weekly';
-		if (frequency === 'MONTHLY') return 'Monthly';
-		if (frequency === 'CUSTOM') return 'Custom';
-		return 'Schedule';
-	};
-
-	$: scheduleLabel = (() => {
-		if (frequency === 'ONCE') return 'Once';
-		if (frequency === 'HOURLY') return 'Hourly';
-		if (frequency === 'DAILY') return 'Daily';
-		if (frequency === 'WEEKLY') return 'Weekly';
-		if (frequency === 'MONTHLY') return 'Monthly';
-		if (frequency === 'CUSTOM') return 'Custom';
-		return 'Schedule';
-	})();
 </script>
 
-<Dropdown bind:show={showDropdown} {side} {align}>
-	<button
-		type="button"
-		class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl text-xs transition
-			text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-	>
-		<svg
-			xmlns="http://www.w3.org/2000/svg"
-			fill="none"
-			viewBox="0 0 24 24"
-			stroke-width="1.5"
-			stroke="currentColor"
-			class="size-3.5"
+<div class="flex flex-col gap-2.5 rounded-xl border border-gray-200 bg-gray-50/50 p-3 text-xs dark:border-gray-800 dark:bg-gray-900/50">
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<label for="{idPrefix}-frequency" class="font-medium text-gray-700 dark:text-gray-300">
+			{$i18n.t('echo.automations.schedule_label', { defaultValue: 'Schedule' })}
+		</label>
+		<span class="rounded bg-gray-200/70 px-2 py-0.5 text-[11px] text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+			{summary}
+		</span>
+	</div>
+
+	<div class="grid gap-2 sm:grid-cols-2">
+		<select
+			id="{idPrefix}-frequency"
+			name="{idPrefix}_frequency"
+			value={cfg.frequency}
+			onchange={(e) => setFrequency((e.currentTarget as HTMLSelectElement).value as ScheduleFrequency)}
+			class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
 		>
-			<path
-				stroke-linecap="round"
-				stroke-linejoin="round"
-				d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+			{#each SCHEDULE_FREQUENCIES as freq (freq)}
+				<option value={freq}>{freq}</option>
+			{/each}
+		</select>
+
+		{#if cfg.frequency === 'ONCE'}
+			<input
+				id="{idPrefix}-once-dt"
+				name="{idPrefix}_once_datetime"
+				type="datetime-local"
+				bind:value={cfg.onceDateTime}
+				oninput={emit}
+				class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
 			/>
-		</svg>
-		<span class="whitespace-nowrap">{scheduleLabel}</span>
-		<svg
-			xmlns="http://www.w3.org/2000/svg"
-			fill="none"
-			viewBox="0 0 24 24"
-			stroke-width="2"
-			stroke="currentColor"
-			class="size-2.5"
-		>
-			<path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
-		</svg>
-	</button>
-
-	<div
-		slot="content"
-		class="rounded-xl shadow-lg border border-gray-200 dark:border-gray-800 flex flex-col bg-white dark:bg-gray-850 w-48 p-0.5"
-	>
-		<div class="px-2 text-[0.6875rem] text-gray-500 pt-0.5">
-			{$i18n.t('Schedule')}
-		</div>
-
-		<div class="px-1.5 py-0.5">
-			<select
-				aria-label={$i18n.t('Schedule')}
-				class="w-full h-[1.6875rem] bg-transparent rounded-xl text-[0.8125rem] px-1.5 outline-hidden"
-				bind:value={frequency}
-				on:click={(e) => e.stopPropagation()}
-				on:change={onChange}
-			>
-				{#each FREQUENCIES as f}
-					<option value={f.key}>{f.label}</option>
-				{/each}
-			</select>
-		</div>
-
-		{#if frequency === 'CUSTOM'}
-			<div class="px-2 pb-2">
+		{:else if cfg.frequency !== 'CUSTOM'}
+			<label for="{idPrefix}-interval" class="flex items-center gap-1.5">
+				<span class="text-gray-500">{$i18n.t('echo.automations.every', { defaultValue: 'Every' })}</span>
 				<input
-					aria-label={$i18n.t('Custom schedule')}
-					type="text"
-					bind:value={customRrule}
-					placeholder="RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
-					class="w-full bg-transparent outline-hidden text-[0.8125rem] placeholder:text-gray-400 dark:placeholder:text-gray-600"
-					on:click={(e) => e.stopPropagation()}
-					on:input={onChange}
+					id="{idPrefix}-interval"
+					name="{idPrefix}_interval"
+					type="number"
+					min="1"
+					bind:value={cfg.interval}
+					oninput={emit}
+					class="w-20 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
 				/>
-			</div>
-		{:else if frequency !== 'HOURLY'}
-			<div class="flex gap-2 flex-wrap items-center px-3 pb-2 text-[0.8125rem]">
-				{#if frequency === 'ONCE'}
-					<div class="flex items-center gap-1.5">
-						<input
-							aria-label={$i18n.t('Date')}
-							type="date"
-							bind:value={onceDate}
-							min={dayjs().format('YYYY-MM-DD')}
-							class="bg-transparent outline-hidden text-xs dark:scheme-dark"
-							on:click={(e) => e.stopPropagation()}
-							on:input={onChange}
-						/>
-					</div>
-					<div class="flex items-center gap-1.5">
-						<input
-							aria-label={$i18n.t('Time')}
-							type="time"
-							bind:value={onceTime}
-							class="bg-transparent outline-hidden text-xs dark:scheme-dark"
-							on:click={(e) => e.stopPropagation()}
-							on:input={onChange}
-						/>
-					</div>
-				{:else}
-					<div class="flex items-center gap-1.5">
-						<span class="text-xs text-gray-500 mr-0.5">{$i18n.t('Time')}</span>
-						<input
-							aria-label={$i18n.t('Time')}
-							type="time"
-							value={`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`}
-							on:input={(e) => {
-								const [h, m] = e.currentTarget.value.split(':').map(Number);
-								hour = h;
-								minute = m;
-								onChange();
-							}}
-							class="bg-transparent text-center outline-hidden text-xs dark:scheme-dark"
-							on:click={(e) => e.stopPropagation()}
-						/>
-					</div>
-				{/if}
-
-				{#if frequency === 'MONTHLY'}
-					<div class="flex items-center gap-1.5">
-						<span class="text-xs text-gray-500">{$i18n.t('Day')}</span>
-						<input
-							aria-label={$i18n.t('Day')}
-							type="number"
-							bind:value={monthDay}
-							min={1}
-							max={31}
-							class="w-8 bg-transparent text-center outline-hidden text-xs"
-							on:click={(e) => e.stopPropagation()}
-							on:input={onChange}
-						/>
-					</div>
-				{/if}
-			</div>
-
-			{#if frequency === 'WEEKLY'}
-				<div class="flex gap-1 px-2 pb-2">
-					{#each DAYS as d}
-						<button
-							type="button"
-							class="flex-1 py-1 text-xs rounded-xl transition {selectedDays.includes(d.key)
-								? 'text-black dark:text-gray-100'
-								: 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-200'}"
-							on:click={() => {
-								if (selectedDays.includes(d.key)) {
-									selectedDays = selectedDays.filter((x) => x !== d.key);
-								} else {
-									selectedDays = [...selectedDays, d.key];
-								}
-								onChange();
-							}}
-						>
-							{d.label}
-						</button>
-					{/each}
-				</div>
-			{/if}
+			</label>
 		{/if}
 	</div>
-</Dropdown>
+
+	{#if cfg.frequency === 'WEEKLY'}
+		<div class="flex flex-wrap gap-1">
+			{#each WEEKDAYS as day (day)}
+				{@const selected = cfg.byDay.includes(day)}
+				<button
+					type="button"
+					onclick={() => toggleDay(day)}
+					class="rounded-md border px-2 py-1 text-[11px] font-medium {selected
+						? 'border-gray-900 bg-gray-900 text-white dark:border-gray-100 dark:bg-gray-100 dark:text-gray-900'
+						: 'border-gray-200 bg-white text-gray-600 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-300'}"
+				>
+					{day}
+				</button>
+			{/each}
+		</div>
+	{/if}
+
+	{#if cfg.frequency === 'YEARLY'}
+		<label for="{idPrefix}-month" class="flex items-center gap-2">
+			<span class="text-gray-500">{$i18n.t('echo.automations.month', { defaultValue: 'Month' })}</span>
+			<input
+				id="{idPrefix}-month"
+				name="{idPrefix}_month"
+				type="number"
+				min="1"
+				max="12"
+				bind:value={cfg.byMonth}
+				oninput={emit}
+				class="w-20 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-950"
+			/>
+		</label>
+	{/if}
+
+	{#if cfg.frequency === 'MONTHLY' || cfg.frequency === 'YEARLY'}
+		<label for="{idPrefix}-monthday" class="flex items-center gap-2">
+			<span class="text-gray-500">{$i18n.t('echo.automations.day_of_month', { defaultValue: 'Day' })}</span>
+			<input
+				id="{idPrefix}-monthday"
+				name="{idPrefix}_monthday"
+				type="number"
+				min="1"
+				max="31"
+				bind:value={cfg.byMonthDay}
+				oninput={emit}
+				class="w-20 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-950"
+			/>
+		</label>
+	{/if}
+
+	{#if cfg.frequency === 'DAILY' || cfg.frequency === 'WEEKLY' || cfg.frequency === 'MONTHLY' || cfg.frequency === 'YEARLY' || cfg.frequency === 'HOURLY'}
+		<div class="flex items-center gap-2">
+			{#if cfg.frequency !== 'HOURLY'}
+				<label for="{idPrefix}-hour" class="flex items-center gap-1">
+					<span class="text-gray-500">{$i18n.t('echo.automations.hour', { defaultValue: 'H' })}</span>
+					<input
+						id="{idPrefix}-hour"
+						name="{idPrefix}_hour"
+						type="number"
+						min="0"
+						max="23"
+						bind:value={cfg.hour}
+						oninput={emit}
+						class="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-950"
+					/>
+				</label>
+			{/if}
+			<label for="{idPrefix}-minute" class="flex items-center gap-1">
+				<span class="text-gray-500">{$i18n.t('echo.automations.minute', { defaultValue: 'Min' })}</span>
+				<input
+					id="{idPrefix}-minute"
+					name="{idPrefix}_minute"
+					type="number"
+					min="0"
+					max="59"
+					bind:value={cfg.minute}
+					oninput={emit}
+					class="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-950"
+				/>
+			</label>
+		</div>
+	{/if}
+
+	{#if cfg.frequency === 'CUSTOM'}
+		<input
+			id="{idPrefix}-raw"
+			name="{idPrefix}_raw_rrule"
+			type="text"
+			bind:value={cfg.rawRule}
+			oninput={emit}
+			placeholder="RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
+			class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"
+		/>
+	{/if}
+
+	{#if onceInvalid}
+		<p class="text-[11px] text-red-600 dark:text-red-400">
+			{$i18n.t('echo.automations.once_must_be_future', { defaultValue: 'Date must be in the future.' })}
+		</p>
+	{/if}
+</div>

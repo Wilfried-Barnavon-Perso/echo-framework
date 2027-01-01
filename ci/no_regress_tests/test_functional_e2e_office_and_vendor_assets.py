@@ -148,16 +148,16 @@ def _build_assets_test_client() -> TestClient:
         / "assets.py"
     )
     pkg_owui = types.ModuleType("open_webui")
-    pkg_echo = types.ModuleType("open_webui.echo")
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
+    pkg_echo = types.ModuleType("echo_server.echo")
+    mod_runtime = types.ModuleType("echo_server.echo.runtime")
     mod_runtime.ensure_echo_sys_path = lambda: None
 
     with mock.patch.dict(
         sys.modules,
         {
             "open_webui": pkg_owui,
-            "open_webui.echo": pkg_echo,
-            "open_webui.echo.runtime": mod_runtime,
+            "echo_server.echo": pkg_echo,
+            "echo_server.echo.runtime": mod_runtime,
         },
     ):
         spec = importlib.util.spec_from_file_location("echo_e2e_assets_router", router_path)
@@ -1286,15 +1286,15 @@ console.log(JSON.stringify({{
 
             # Test bootstrap._sync_vendor_assets_background en local_only et cdn_only
             bootstrap_path = (
-                REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "bootstrap.py"
+                REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "bootstrap.py"
             )
             stub_mods: dict[str, types.ModuleType] = {}
             for name in (
                 "sqlalchemy",
                 "open_webui",
-                "open_webui.echo",
-                "open_webui.echo.identity_bridge",
-                "open_webui.echo.runtime",
+                "echo_server.echo",
+                "echo_server.echo.identity_bridge",
+                "echo_server.echo.runtime",
                 "open_webui.internal",
                 "open_webui.internal.db",
                 "open_webui.models",
@@ -1306,14 +1306,14 @@ console.log(JSON.stringify({{
                 "open_webui.models.tools",
                 "open_webui.models.users",
                 "open_webui.utils",
-                "open_webui.utils.auth",
+                "echo_server.auth",
                 "open_webui.utils.tools",
             ):
                 stub_mods[name] = types.ModuleType(name)
             stub_mods["sqlalchemy"].text = lambda s: s  # type: ignore[attr-defined]
-            stub_mods["open_webui.echo.identity_bridge"].ensure_user_default_avatar = lambda *a, **kw: None  # type: ignore[attr-defined]
-            stub_mods["open_webui.echo.identity_bridge"].get_default_user_avatar_data_uri = lambda *a, **kw: ""  # type: ignore[attr-defined]
-            stub_rt = stub_mods["open_webui.echo.runtime"]
+            stub_mods["echo_server.echo.identity_bridge"].ensure_user_default_avatar = lambda *a, **kw: None  # type: ignore[attr-defined]
+            stub_mods["echo_server.echo.identity_bridge"].get_default_user_avatar_data_uri = lambda *a, **kw: ""  # type: ignore[attr-defined]
+            stub_rt = stub_mods["echo_server.echo.runtime"]
             stub_rt.FUNCTION_SUBDIRS = ()  # type: ignore[attr-defined]
             stub_rt.TOOLS_SUBDIR = "tools"  # type: ignore[attr-defined]
             stub_rt.ensure_echo_sys_path = lambda: None  # type: ignore[attr-defined]
@@ -1331,7 +1331,7 @@ console.log(JSON.stringify({{
             for attr in ("ToolForm", "ToolMeta", "Tools"):
                 setattr(stub_mods["open_webui.models.tools"], attr, object)
             stub_mods["open_webui.models.users"].Users = object  # type: ignore[attr-defined]
-            stub_mods["open_webui.utils.auth"].get_password_hash = lambda *a, **kw: ""  # type: ignore[attr-defined]
+            stub_mods["echo_server.auth"].get_password_hash = lambda *a, **kw: ""  # type: ignore[attr-defined]
             stub_mods["open_webui.utils.tools"].get_tool_specs = lambda *a, **kw: []  # type: ignore[attr-defined]
 
             with mock.patch.dict(sys.modules, stub_mods):

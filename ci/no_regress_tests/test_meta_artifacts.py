@@ -1117,7 +1117,7 @@ class TestKernelXmlAndToolGuides(unittest.TestCase):
                 self.assertNotIn(word, content_low, f"Terme interne interdit '{word}' dans {guide_path.name}")
 
 
-_META_ROUTER_PATH = REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "meta_artifacts.py"
+_META_ROUTER_PATH = REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "meta_artifacts.py"
 _ISOLATED_META_ROUTER_MOD = "_isolated_meta_artifacts_router"
 
 
@@ -1150,18 +1150,18 @@ class TestMetaArtifactsRouter(unittest.IsolatedAsyncioTestCase):
         fastapi_mod.Query = lambda default=None, **kwargs: default
         fastapi_mod.Request = object
 
-        owui_pkg = types.ModuleType("open_webui")
-        owui_echo = types.ModuleType("open_webui.echo")
-        owui_runtime = types.ModuleType("open_webui.echo.runtime")
+        owui_pkg = types.ModuleType("echo_server")
+        owui_echo = types.ModuleType("echo_server.echo")
+        owui_runtime = types.ModuleType("echo_server.echo.runtime")
         owui_runtime.ensure_echo_sys_path = lambda: None
-        owui_http_utils = types.ModuleType("open_webui.echo.http_utils")
+        owui_http_utils = types.ModuleType("echo_server.echo.http_utils")
         owui_http_utils.resolve_api_lang = lambda request=None, user=None: "fr"
-        owui_utils = types.ModuleType("open_webui.utils")
-        owui_auth = types.ModuleType("open_webui.utils.auth")
+        owui_auth = types.ModuleType("echo_server.auth")
         owui_auth.get_verified_user = lambda: None
 
         echo_http_mod = types.ModuleType("echo_http")
-        echo_http_mod._get_global_client = AsyncMock()
+        echo_http_mod._get_global_client = lambda: None
+        echo_http_mod.get_internal_http_client = echo_http_mod._get_global_client
 
         echo_rag_mod = types.ModuleType("echo_rag")
         echo_rag_mod.ensure_meta_artifacts_collection = AsyncMock(return_value=(True, None))
@@ -1169,12 +1169,11 @@ class TestMetaArtifactsRouter(unittest.IsolatedAsyncioTestCase):
 
         stubs = {
             "fastapi": fastapi_mod,
-            "open_webui": owui_pkg,
-            "open_webui.echo": owui_echo,
-            "open_webui.echo.runtime": owui_runtime,
-            "open_webui.echo.http_utils": owui_http_utils,
-            "open_webui.utils": owui_utils,
-            "open_webui.utils.auth": owui_auth,
+            "echo_server": owui_pkg,
+            "echo_server.echo": owui_echo,
+            "echo_server.echo.runtime": owui_runtime,
+            "echo_server.echo.http_utils": owui_http_utils,
+            "echo_server.auth": owui_auth,
             "echo_http": echo_http_mod,
             "echo_rag": echo_rag_mod,
         }
@@ -1280,7 +1279,7 @@ class TestMetaArtifactsRouter(unittest.IsolatedAsyncioTestCase):
         fake_rag.ensure_meta_artifacts_collection = AsyncMock(return_value=(True, None))
 
         with (
-            patch.object(self.mod, "_get_global_client", AsyncMock(return_value=fake_client)),
+            patch.object(self.mod, "get_internal_http_client", lambda: fake_client),
             patch.object(self.mod, "echo_rag", fake_rag),
         ):
             res = await self.mod.list_meta_artifacts(
@@ -1318,7 +1317,7 @@ class TestMetaArtifactsRouter(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(self.mod, "_get_global_client", AsyncMock(return_value=fake_client)),
+            patch.object(self.mod, "get_internal_http_client", lambda: fake_client),
             patch.object(self.mod, "echo_rag", fake_rag),
         ):
             res = await self.mod.create_meta_artifact(
@@ -1358,7 +1357,7 @@ class TestMetaArtifactsRouter(unittest.IsolatedAsyncioTestCase):
         payload = self.mod.UpdateMetaArtifactPayload(summary="Style révisé et précis")
 
         with (
-            patch.object(self.mod, "_get_global_client", AsyncMock(return_value=fake_client)),
+            patch.object(self.mod, "get_internal_http_client", lambda: fake_client),
             patch.object(self.mod, "echo_rag", fake_rag),
         ):
             await self.mod.update_meta_artifact(

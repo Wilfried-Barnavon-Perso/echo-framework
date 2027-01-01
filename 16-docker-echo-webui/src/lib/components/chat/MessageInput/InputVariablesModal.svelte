@@ -1,414 +1,100 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, onMount, tick } from 'svelte';
-	import { models, config } from '$lib/stores';
+	import i18n from '$lib/i18n';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import { toast } from 'svelte-sonner';
-	import { copyToClipboard } from '$lib/utils';
+	let {
+		show = $bindable(false),
+		variables = [],
+		onSave,
+		onClose
+	}: {
+		show?: boolean;
+		variables?: string[];
+		onSave?: (values: Record<string, string>) => void;
+		onClose?: () => void;
+	} = $props();
 
-	import XMark from '$lib/components/icons/XMark.svelte';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	let values = $state<Record<string, string>>({});
 
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-
-	// Only these prompt-defined attributes may reach DOM inputs.
-	const ALLOWED_INPUT_ATTRIBUTES = new Set([
-		'aria-describedby',
-		'aria-description',
-		'aria-label',
-		'aria-labelledby',
-		'autocapitalize',
-		'autocomplete',
-		'autocorrect',
-		'dir',
-		'disabled',
-		'enterkeyhint',
-		'inputmode',
-		'lang',
-		'max',
-		'maxlength',
-		'min',
-		'minlength',
-		'multiple',
-		'pattern',
-		'placeholder',
-		'readonly',
-		'required',
-		'size',
-		'spellcheck',
-		'step',
-		'title'
-	]);
-
-	export let show = false;
-	export let variables = {};
-	export let title: string | undefined = undefined;
-
-	export let onSave = (e) => {};
-
-	let loading = true;
-	let variableValues = {};
-	let variablesKey = '';
-
-	const getVariableLabel = (variable) => variables[variable]?.label ?? variable;
-	const getVariablesKey = (value) => JSON.stringify(value ?? {});
-
-	const submitHandler = async () => {
-		// Normalize Windows CRLF (\r\n) to LF (\n) for all string values
-		// Build a new object to avoid mutating the reactive variableValues proxy
-		const result = {};
-		for (const key of Object.keys(variableValues)) {
-			if (typeof variableValues[key] === 'string') {
-				result[key] = variableValues[key].replace(/\r\n/g, '\n');
-			} else {
-				result[key] = variableValues[key];
+	$effect(() => {
+		if (show) {
+			const next: Record<string, string> = {};
+			for (const name of variables) {
+				next[name] = values[name] ?? '';
 			}
+			values = next;
 		}
-		onSave(result);
+	});
+
+	function submit(e: SubmitEvent) {
+		e.preventDefault();
+		onSave?.({ ...values });
 		show = false;
-	};
-
-	const init = async () => {
-		loading = true;
-		const newValues = {};
-		const keys = Object.keys(variables ?? {});
-		for (const key of keys) {
-			const variable = variables[key];
-			if (variable?.default !== undefined) {
-				newValues[key] = variable.default;
-			} else {
-				newValues[key] = '';
-			}
-		}
-		variableValues = newValues;
-		loading = false;
-
-		await tick();
-
-		const firstInputElement = document.getElementById('input-variable-0');
-		if (firstInputElement) {
-			console.log('Focusing first input element:', firstInputElement);
-			firstInputElement.focus();
-		}
-	};
-
-	$: if (!show) {
-		variablesKey = '';
-	}
-
-	$: if (show) {
-		const key = getVariablesKey(variables);
-		if (key !== variablesKey) {
-			variablesKey = key;
-			init();
-		}
+		onClose?.();
 	}
 </script>
 
-<Modal ariaLabel={title ?? $i18n.t('Input Variables')} bind:show size="md">
-	<div>
-		<div class=" flex justify-between dark:text-gray-300 px-4 pt-3 pb-1">
-			<div class=" text-sm font-medium self-center">
-				{title ?? $i18n.t('Input Variables')}
-			</div>
-			<button
-				aria-label={$i18n.t('Close')}
-				class="self-center rounded-lg py-1 text-gray-500 transition hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 px-0"
-				on:click={() => {
-					show = false;
-				}}
-			>
-				<XMark className={'size-4'} />
-			</button>
-		</div>
-
-		<div class="flex flex-col md:flex-row w-full px-4 pb-4 md:space-x-4 dark:text-gray-200">
-			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
-				<form
-					class="flex flex-col w-full"
-					on:submit|preventDefault={() => {
-						submitHandler();
+{#if show}
+	<div class="fixed inset-0 z-[140] flex items-center justify-center bg-black/50 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			class="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-4 flex items-center justify-between">
+				<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{$i18n.t('echo.composer.input_variables', { defaultValue: 'Prompt variables' })}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.common.close', { defaultValue: 'Close' })}
+					onclick={() => {
+						show = false;
+						onClose?.();
 					}}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-					<div class="px-1">
-						{#if !loading}
-							<div class="flex flex-col gap-1">
-								{#each Object.keys(variables) as variable, idx}
-									{@const variableAttributes = Object.fromEntries(
-										Object.entries(variables[variable] ?? {}).filter(([name]) =>
-											ALLOWED_INPUT_ATTRIBUTES.has(name)
-										)
-									)}
-
-									<div class=" py-0.5 w-full justify-between">
-										<div class="flex w-full justify-between mb-1.5">
-											<div class=" self-center text-xs font-normal">
-												{getVariableLabel(variable)}
-
-												{#if variables[variable]?.required ?? false}
-													<span class="ml-1 text-gray-500">* {$i18n.t('required')}</span>
-												{/if}
-											</div>
-										</div>
-
-										<div class="flex mt-0.5 mb-0.5 space-x-2">
-											<div class=" flex-1">
-												{#if variables[variable]?.type === 'select'}
-													<select
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														bind:value={variableValues[variable]}
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-													>
-														<option value="" disabled>
-															{variables[variable]?.placeholder ?? $i18n.t('Select an option')}
-														</option>
-														{#each variables[variable]?.options ?? [] as option}
-															<option value={option}>
-																{option}
-															</option>
-														{/each}
-													</select>
-												{:else if variables[variable]?.type === 'checkbox'}
-													<div class="flex items-center space-x-2">
-														<div class="relative flex justify-center items-center gap-2">
-															<input
-																type="checkbox"
-																checked={variableValues[variable] === true ||
-																	variableValues[variable] === 'true'}
-																on:change={(e) => (variableValues[variable] = e.target.checked)}
-																class="size-3.5 rounded cursor-pointer border border-gray-200 dark:border-gray-700"
-																id="input-variable-{idx}"
-																{...variableAttributes}
-															/>
-
-															<label for="input-variable-{idx}" class="text-sm"
-																>{variables[variable]?.label ?? variable}</label
-															>
-														</div>
-
-														<input
-															type="text"
-															class="flex-1 py-1 text-sm dark:text-gray-300 bg-transparent outline-hidden"
-															placeholder={$i18n.t('Enter value (true/false)')}
-															bind:value={variableValues[variable]}
-															autocomplete="off"
-															required={variables[variable]?.required ?? false}
-														/>
-													</div>
-												{:else if variables[variable]?.type === 'color'}
-													<div class="flex items-center space-x-2">
-														<div class="relative size-6">
-															<input
-																type="color"
-																class="size-6 rounded cursor-pointer border border-gray-200 dark:border-gray-700"
-																value={variableValues[variable]}
-																id="input-variable-{idx}"
-																on:input={(e) => {
-																	// Convert the color value to uppercase immediately
-																	variableValues[variable] = e.target.value.toUpperCase();
-																}}
-																{...variableAttributes}
-															/>
-														</div>
-
-														<input
-															type="text"
-															class="flex-1 py-2 text-sm dark:text-gray-300 bg-transparent outline-hidden"
-															placeholder={$i18n.t('Enter hex color (e.g. #FF0000)')}
-															bind:value={variableValues[variable]}
-															autocomplete="off"
-															required={variables[variable]?.required ?? false}
-														/>
-													</div>
-												{:else if variables[variable]?.type === 'date'}
-													<input
-														type="date"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30 dark:scheme-dark"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'datetime-local'}
-													<input
-														type="datetime-local"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30 dark:scheme-dark"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'email'}
-													<input
-														type="email"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'month'}
-													<input
-														type="month"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30 dark:scheme-dark"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'number'}
-													<input
-														type="number"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'range'}
-													<div class="flex items-center space-x-2">
-														<div class="relative flex justify-center items-center gap-2 flex-1">
-															<input
-																type="range"
-																bind:value={variableValues[variable]}
-																class="w-full rounded-lg py-1 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-																id="input-variable-{idx}"
-																{...variableAttributes}
-															/>
-														</div>
-
-														<input
-															type="text"
-															class=" py-1 text-sm dark:text-gray-300 bg-transparent outline-hidden text-right"
-															placeholder={$i18n.t('Enter value')}
-															bind:value={variableValues[variable]}
-															autocomplete="off"
-															required={variables[variable]?.required ?? false}
-														/>
-													</div>
-
-													<!-- <input
-														type="range"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required
-													/> -->
-												{:else if variables[variable]?.type === 'tel'}
-													<input
-														type="tel"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'text'}
-													<input
-														type="text"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'time'}
-													<input
-														type="time"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30 dark:scheme-dark"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'url'}
-													<input
-														type="url"
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-														{...variableAttributes}
-													/>
-												{:else if variables[variable]?.type === 'map'}
-													<!-- EXPERIMENTAL INPUT TYPE, DO NOT USE IN PRODUCTION -->
-													<div class="flex flex-col items-center gap-1">
-														<input
-															type="text"
-															class=" w-full py-1 text-left text-sm dark:text-gray-300 bg-transparent outline-hidden"
-															placeholder={$i18n.t('Enter coordinates (e.g. 51.505, -0.09)')}
-															bind:value={variableValues[variable]}
-															autocomplete="off"
-															required={variables[variable]?.required ?? false}
-														/>
-													</div>
-												{:else}
-													<textarea
-														class="w-full rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-850 outline-hidden border border-gray-100/30 dark:border-gray-850/30"
-														placeholder={variables[variable]?.placeholder ?? ''}
-														bind:value={variableValues[variable]}
-														autocomplete="off"
-														id="input-variable-{idx}"
-														required={variables[variable]?.required ?? false}
-													/>
-												{/if}
-											</div>
-										</div>
-
-										<!-- {#if (valvesSpec.properties[property]?.description ?? null) !== null}
-									<div class="text-xs text-gray-500">
-										{valvesSpec.properties[property].description}
-									</div>
-								{/if} -->
-									</div>
-								{/each}
-							</div>
-						{:else}
-							<Spinner className="size-5" />
-						{/if}
-					</div>
-
-					<div class="flex justify-end pt-3 text-sm font-normal">
-						<button
-							class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal transition disabled:opacity-60 bg-white hover:bg-gray-100 text-black dark:bg-black dark:text-white dark:hover:bg-gray-900"
-							type="button"
-							on:click={() => {
-								show = false;
-							}}
-						>
-							{$i18n.t('Cancel')}
-						</button>
-
-						<button
-							class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-							type="submit"
-						>
-							{$i18n.t('Save')}
-						</button>
-					</div>
-				</form>
+					<Icon name="x" className="size-4" />
+				</button>
 			</div>
+
+			<form onsubmit={submit} class="flex flex-col gap-3">
+				{#each variables as variable (variable)}
+					{@const fieldId = `prompt-var-${variable}`}
+					<div class="flex flex-col gap-1">
+						<label for={fieldId} class="text-xs font-medium text-gray-700 dark:text-gray-300">
+							{variable}
+						</label>
+						<input
+							id={fieldId}
+							name={variable}
+							type="text"
+							bind:value={values[variable]}
+							class="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-900 outline-hidden focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+						/>
+					</div>
+				{/each}
+
+				<div class="mt-2 flex justify-end gap-2">
+					<button
+						type="button"
+						onclick={() => {
+							show = false;
+							onClose?.();
+						}}
+						class="rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
+					>
+						{$i18n.t('echo.common.cancel', { defaultValue: 'Cancel' })}
+					</button>
+					<button
+						type="submit"
+						class="rounded-xl bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black dark:bg-gray-100 dark:text-gray-900"
+					>
+						{$i18n.t('echo.common.save', { defaultValue: 'Save' })}
+					</button>
+				</div>
+			</form>
 		</div>
 	</div>
-</Modal>
+{/if}

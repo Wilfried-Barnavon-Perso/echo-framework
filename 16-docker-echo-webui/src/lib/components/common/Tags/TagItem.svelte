@@ -1,32 +1,32 @@
-<script>
-	import { getContext } from 'svelte';
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<script lang="ts">
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	const i18n = getContext('i18n');
-
-	import XMark from '$lib/components/icons/XMark.svelte';
-
-	export let tag;
-	export let disabled = false;
-	export let onDelete = () => {};
+	let {
+		name,
+		removable = true,
+		removeLabel = '',
+		onRemove
+	}: {
+		name: string;
+		removable?: boolean;
+		removeLabel?: string;
+		onRemove?: (name: string) => void;
+	} = $props();
 </script>
 
-{#if tag}
-	{#if disabled}
-		<span
-			class="flex items-center gap-1 px-1.5 py-[0.0625rem] rounded-full bg-gray-100/50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800 text-gray-600 dark:text-gray-300 text-xs font-normal"
-		>
-			<span class="line-clamp-1">{tag.name}</span>
-		</span>
-	{:else}
+<span
+	class="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[0.7rem] font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+>
+	<span class="max-w-32 truncate">{name}</span>
+	{#if removable}
 		<button
 			type="button"
-			class="flex items-center gap-1 px-1.5 py-[0.0625rem] rounded-full bg-gray-100/50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800 text-gray-600 dark:text-gray-300 text-xs font-normal hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-			on:click={() => {
-				onDelete();
-			}}
+			aria-label={removeLabel || undefined}
+			onclick={() => onRemove?.(name)}
+			class="rounded-full p-0.5 text-gray-500 hover:bg-gray-200 hover:text-gray-900 dark:hover:bg-gray-700 dark:hover:text-gray-100"
 		>
-			<span class="line-clamp-1">{tag.name}</span>
-			<XMark className="size-3" strokeWidth="2.5" />
+			<Icon name="x" className="size-2.5" />
 		</button>
 	{/if}
-{/if}
+</span>

@@ -1,201 +1,136 @@
-import { get, readonly, writable } from 'svelte/store';
-import { getChatList, getPinnedChatList } from '$lib/apis/chats';
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.2
 
-type ChatListItem = {
-	id: string;
-	pending_approval?: boolean;
-	[key: string]: unknown;
-};
+import { get, writable } from 'svelte/store';
+import { getChatList, getPinnedChatList } from '$lib/apis/chats';
+import type { ChatListItem } from '$lib/types';
+
+export const chatActiveStates = writable<Record<string, boolean>>({});
+export const chatPendingApprovalStates = writable<Record<string, boolean>>({});
 
 const chatsStore = writable<ChatListItem[] | null>(null);
 const pinnedChatsStore = writable<ChatListItem[]>([]);
 
-export const chats = readonly(chatsStore);
-export const pinnedChats = readonly(pinnedChatsStore);
+export const chats = { subscribe: chatsStore.subscribe };
+export const pinnedChats = { subscribe: pinnedChatsStore.subscribe };
 
 let currentPage = 1;
-let paginationReady = false;
 let requestGeneration = 0;
-export let allLoaded = false;
-let loadingNextPage = false;
-
-type RefreshChatListOptions = {
-	refreshPinned?: boolean;
-	clearPinned?: boolean;
-};
-
-type ChatListResult = {
-	accepted: boolean;
-	allLoaded: boolean;
-};
-
-export const refreshChatList = async (
-	token: string = '',
-	options: RefreshChatListOptions = {}
-): Promise<ChatListResult> => {
-	const generation = ++requestGeneration;
-	paginationReady = false;
-	loadingNextPage = false;
-
-	const [nextChats, nextPinnedChats] = await Promise.all([
-		getChatList(token, 1) as Promise<ChatListItem[]>,
-		options.refreshPinned && !options.clearPinned
-			? (getPinnedChatList(token) as Promise<ChatListItem[]>)
-			: Promise.resolve(undefined as ChatListItem[] | undefined)
-	]);
-
-	if (generation !== requestGeneration) {
-		return { accepted: false, allLoaded };
-	}
-
-	currentPage = 1;
-	allLoaded = nextChats.length === 0;
-	chatsStore.set(nextChats);
-
-	if (options.clearPinned) {
-		pinnedChatsStore.set([]);
-	} else if (options.refreshPinned) {
-		pinnedChatsStore.set(nextPinnedChats ?? []);
-	}
-
-	paginationReady = true;
-	return { accepted: true, allLoaded };
-};
-
-// The sidebar owns folder state. This bridge lets other components refresh it.
-type FolderRefreshHandler = (folderId?: string | null, chat?: ChatListItem | null) => unknown;
-const folderRefreshHandlers = new Set<FolderRefreshHandler>();
-
-export const registerFolderRefreshHandler = (handler: FolderRefreshHandler) => {
-	folderRefreshHandlers.add(handler);
-	return () => {
-		folderRefreshHandlers.delete(handler);
-	};
-};
-
-export const refreshFolderChatLists = async (
-	folderId?: string | null,
-	chat?: ChatListItem | null
-) => {
-	await Promise.all([...folderRefreshHandlers].map((handler) => handler(folderId, chat)));
-};
+let allLoaded = false;
 
 type FolderChatActiveHandler = (
-	chatId: string,
+	id: string,
 	active: boolean,
 	pendingApproval: boolean
 ) => boolean;
 const folderChatActiveHandlers = new Set<FolderChatActiveHandler>();
 
-export const registerFolderChatActiveHandler = (handler: FolderChatActiveHandler) => {
+export const registerFolderChatActiveHandler = (
+	handler: FolderChatActiveHandler
+): (() => void) => {
 	folderChatActiveHandlers.add(handler);
 	return () => {
 		folderChatActiveHandlers.delete(handler);
 	};
 };
 
-export const refreshSidebar = async (token: string = '') => {
-	await Promise.all([
-		refreshChatList(token, { refreshPinned: true }),
-		refreshFolderChatLists(null),
-		refreshFolderChatLists()
+export const refreshChatList = async (
+	token = '',
+	options: { refreshPinned?: boolean; clearPinned?: boolean } = {}
+): Promise<{ accepted: boolean; allLoaded: boolean }> => {
+	const generation = ++requestGeneration;
+	const [nextChats, nextPinned] = await Promise.all([
+		getChatList(token, 1),
+		options.refreshPinned && !options.clearPinned
+			? getPinnedChatList(token)
+			: Promise.resolve(undefined)
 	]);
-};
-
-export const loadNextChatListPage = async (token: string = ''): Promise<ChatListResult> => {
-	if (!paginationReady || allLoaded || loadingNextPage) {
+	if (generation !== requestGeneration) {
 		return { accepted: false, allLoaded };
 	}
+	currentPage = 1;
+	allLoaded = nextChats.length === 0;
+	chatsStore.set(nextChats);
+	if (options.clearPinned) {
+		pinnedChatsStore.set([]);
+	} else if (options.refreshPinned) {
+		pinnedChatsStore.set(nextPinned ?? []);
+	}
+	return { accepted: true, allLoaded };
+};
 
+export const loadNextChatListPage = async (token = ''): Promise<ChatListItem[]> => {
+	if (allLoaded) return [];
 	const generation = requestGeneration;
 	const nextPage = currentPage + 1;
-	loadingNextPage = true;
-
-	try {
-		const nextChats = (await getChatList(token, nextPage)) as ChatListItem[];
-
-		if (generation !== requestGeneration) {
-			return { accepted: false, allLoaded };
-		}
-
-		allLoaded = nextChats.length === 0;
-		currentPage = nextPage;
-
-		const existingIds = new Set((get(chatsStore) ?? []).map((chat) => chat.id));
-		const uniqueChats = nextChats.filter((chat) => !existingIds.has(chat.id));
-		chatsStore.set([...(get(chatsStore) ?? []), ...uniqueChats]);
-
-		return { accepted: true, allLoaded };
-	} finally {
-		loadingNextPage = false;
-	}
+	const items = await getChatList(token, nextPage);
+	if (generation !== requestGeneration) return [];
+	currentPage = nextPage;
+	allLoaded = items.length === 0;
+	const existing = new Set((get(chatsStore) ?? []).map((c) => c.id));
+	chatsStore.update((curr) => [...(curr ?? []), ...items.filter((c) => !existing.has(c.id))]);
+	return items;
 };
 
 export const setChatActive = (
-	chatId: string,
+	id: string,
 	active: boolean,
 	pendingApproval = false
 ): boolean => {
+	chatActiveStates.update((m) => ({ ...m, [id]: active }));
+	chatPendingApprovalStates.update((m) => ({ ...m, [id]: pendingApproval }));
 	let found = false;
-	const updateChat = (chat: ChatListItem) => {
-		if (chat.id !== chatId) {
-			return chat;
-		}
+	const patch = (chat: ChatListItem) => {
+		if (chat.id !== id) return chat;
 		found = true;
 		return { ...chat, active, pending_approval: pendingApproval };
 	};
-
-	chatsStore.update((items) => (items ? items.map(updateChat) : items));
-	pinnedChatsStore.update((items) => items.map(updateChat));
+	chatsStore.update((items) => (items ? items.map(patch) : items));
+	pinnedChatsStore.update((items) => items.map(patch));
 	for (const handler of folderChatActiveHandlers) {
-		handler(chatId, active, pendingApproval);
+		if (handler(id, active, pendingApproval)) found = true;
 	}
 	return found;
 };
 
 export const setChatPendingApproval = (
-	chatId: string,
+	id: string,
 	pendingApproval: boolean,
 	activeFromServer?: boolean
 ): boolean => {
-	let resolvedActive = pendingApproval || Boolean(activeFromServer);
-	if (!pendingApproval && typeof activeFromServer !== 'boolean') {
-		const current =
-			get(chatsStore)?.find((c) => c.id === chatId) ??
-			get(pinnedChatsStore).find((c) => c.id === chatId);
-		resolvedActive = Boolean(current?.active);
-	}
-	return setChatActive(chatId, resolvedActive, pendingApproval);
+	const currentActive = get(chatActiveStates)[id] ?? false;
+	const resolvedActive =
+		pendingApproval || (typeof activeFromServer === 'boolean' ? activeFromServer : currentActive);
+	return setChatActive(id, resolvedActive, pendingApproval);
 };
 
-export const setChatReadAt = (chatId: string, lastReadAt: number): boolean => {
+export const setChatPin = (id: string, pinned: boolean): void => {
+	const patch = (chat: ChatListItem) => (chat.id === id ? { ...chat, pinned } : chat);
+	chatsStore.update((items) => (items ? items.map(patch) : items));
+	if (!pinned) {
+		pinnedChatsStore.update((items) => items.filter((chat) => chat.id !== id));
+	}
+};
+
+export const setChatReadAt = (id: string, lastReadAt: number): boolean => {
 	let found = false;
-	const updateChat = (chat: ChatListItem) => {
-		if (chat.id !== chatId) {
-			return chat;
-		}
+	const patch = (chat: ChatListItem) => {
+		if (chat.id !== id) return chat;
 		found = true;
 		return { ...chat, last_read_at: lastReadAt };
 	};
-
-	chatsStore.update((items) => (items ? items.map(updateChat) : items));
-	pinnedChatsStore.update((items) => items.map(updateChat));
+	chatsStore.update((items) => (items ? items.map(patch) : items));
+	pinnedChatsStore.update((items) => items.map(patch));
 	return found;
 };
 
-export const setAllChatsRead = () => {
-	const updateChat = (chat: ChatListItem) => ({ ...chat, last_read_at: chat.updated_at });
-
-	chatsStore.update((items) => (items ? items.map(updateChat) : items));
-	pinnedChatsStore.update((items) => items.map(updateChat));
-};
-
-export const resetChatListState = () => {
+export const resetChatListState = (): void => {
 	requestGeneration += 1;
 	currentPage = 1;
-	paginationReady = false;
 	allLoaded = false;
-	loadingNextPage = false;
+	chatActiveStates.set({});
+	chatPendingApprovalStates.set({});
 	chatsStore.set(null);
 	pinnedChatsStore.set([]);
 };

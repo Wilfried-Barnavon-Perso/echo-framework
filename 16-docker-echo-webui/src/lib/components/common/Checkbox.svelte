@@ -1,83 +1,29 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { createEventDispatcher } from 'svelte';
-	const dispatch = createEventDispatcher();
-
-	export let state = 'unchecked';
-	export let indeterminate = false;
-	export let disabled = false;
-	export let ariaLabel = '';
-
-	export let disabledClassName = 'opacity-50 cursor-not-allowed';
-
-	let _state = 'unchecked';
-
-	$: _state = state;
+	let {
+		checked = $bindable(false),
+		disabled = false,
+		label = '',
+		id = '',
+		onchange
+	}: {
+		checked?: boolean;
+		disabled?: boolean;
+		label?: string;
+		id?: string;
+		onchange?: (next: boolean) => void;
+	} = $props();
 </script>
 
-<button
-	class="focus-ring outline -outline-offset-1 outline-[1.5px] outline-gray-200 dark:outline-gray-600 {state !==
-	'unchecked'
-		? 'bg-black outline-black '
-		: 'hover:outline-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'} text-white transition-all rounded-sm inline-block w-3.5 h-3.5 relative {disabled
-		? disabledClassName
-		: ''}"
-	on:click={() => {
-		if (disabled) return;
-
-		if (_state === 'unchecked') {
-			_state = 'checked';
-			dispatch('change', _state);
-		} else if (_state === 'checked') {
-			_state = 'unchecked';
-			if (!indeterminate) {
-				dispatch('change', _state);
-			}
-		} else if (indeterminate) {
-			_state = 'checked';
-			dispatch('change', _state);
-		}
-	}}
-	type="button"
-	role="checkbox"
-	aria-checked={indeterminate && _state !== 'checked' ? 'mixed' : _state === 'checked'}
-	aria-label={ariaLabel || undefined}
-	{disabled}
->
-	<div class="top-0 left-0 absolute w-full flex justify-center">
-		{#if _state === 'checked'}
-			<svg
-				class="w-3.5 h-3.5"
-				aria-hidden="true"
-				xmlns="http://www.w3.org/2000/svg"
-				fill="none"
-				viewBox="0 0 24 24"
-			>
-				<path
-					stroke="currentColor"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					stroke-width="3"
-					d="m5 12 4.7 4.5 9.3-9"
-				/>
-			</svg>
-		{:else if indeterminate}
-			<svg
-				class="w-3 h-3.5 text-gray-800 dark:text-white"
-				aria-hidden="true"
-				xmlns="http://www.w3.org/2000/svg"
-				fill="none"
-				viewBox="0 0 24 24"
-			>
-				<path
-					stroke="currentColor"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					stroke-width="3"
-					d="M5 12h14"
-				/>
-			</svg>
-		{/if}
-	</div>
-
-	<!-- {checked} -->
-</button>
+<label class="inline-flex cursor-pointer items-center gap-2 text-sm text-gray-800 dark:text-gray-200 {disabled ? 'opacity-50' : ''}">
+	<input
+		name="echo-lib-components-common-checkbox-1"
+		type="checkbox"
+		{id}
+		{disabled}
+		bind:checked
+		onchange={() => onchange?.(checked)}
+		class="size-4 rounded border border-gray-300 accent-gray-900 dark:border-gray-600 dark:accent-white"
+	/>
+	{#if label}<span>{label}</span>{/if}
+</label>

@@ -83,35 +83,32 @@ def _load_cognition_router_module():
     async def _default_chat_owner(*_args, **_kwargs):
         return "u_default"
 
-    owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
-    models_pkg = types.ModuleType("open_webui.models")
-    chats_stub = types.ModuleType("open_webui.models.chats")
-    chats_stub.Chats = object
+    es_pkg = types.ModuleType("echo_server")
+    es_pkg.__path__ = []  # type: ignore[attr-defined]
+    echo_pkg = types.ModuleType("echo_server.echo")
+    echo_pkg.__path__ = []  # type: ignore[attr-defined]
 
-    http_utils_stub = types.ModuleType("open_webui.echo.http_utils")
+    http_utils_stub = types.ModuleType("echo_server.echo.http_utils")
     http_utils_stub.get_echo_verified_user = _default_user
     http_utils_stub.authenticate_echo_websocket = _default_ws_auth
     http_utils_stub.resolve_api_lang = lambda *_a, **_kw: "fr"
     http_utils_stub.resolve_authorized_chat_owner = _default_chat_owner
 
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     stubs: Dict[str, types.ModuleType] = {
-        "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils_stub,
-        "open_webui.echo.runtime": runtime_stub,
-        "open_webui.models": models_pkg,
-        "open_webui.models.chats": chats_stub,
+        "echo_server": es_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils_stub,
+        "echo_server.echo.runtime": runtime_stub,
     }
     if importlib.util.find_spec("aiohttp") is None:
         stubs["aiohttp"] = types.ModuleType("aiohttp")
 
     return _load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "cognition.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "cognition.py",
         stubs,
     )
 
@@ -603,23 +600,23 @@ class TestCognitionPushAndLocks(unittest.IsolatedAsyncioTestCase):
 
     async def test_meta_artifacts_pagination_and_shared_client(self) -> None:
         open_webui_mod = types.ModuleType("open_webui")
-        echo_mod = types.ModuleType("open_webui.echo")
-        runtime_mod = types.ModuleType("open_webui.echo.runtime")
+        echo_mod = types.ModuleType("echo_server.echo")
+        runtime_mod = types.ModuleType("echo_server.echo.runtime")
         runtime_mod.ensure_echo_sys_path = lambda: None
         utils_mod = types.ModuleType("open_webui.utils")
-        auth_mod = types.ModuleType("open_webui.utils.auth")
+        auth_mod = types.ModuleType("echo_server.auth")
         auth_mod.get_verified_user = lambda: None
 
         fake_modules = {
             "open_webui": open_webui_mod,
-            "open_webui.echo": echo_mod,
-            "open_webui.echo.runtime": runtime_mod,
+            "echo_server.echo": echo_mod,
+            "echo_server.echo.runtime": runtime_mod,
             "open_webui.utils": utils_mod,
-            "open_webui.utils.auth": auth_mod,
+            "echo_server.auth": auth_mod,
         }
 
         router_path = (
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "meta_artifacts.py"
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "meta_artifacts.py"
         )
         mod_name = "echo_test_cognition_meta_artifacts_router"
         spec = importlib.util.spec_from_file_location(mod_name, router_path)
@@ -714,10 +711,10 @@ class TestCognitionPushAndLocks(unittest.IsolatedAsyncioTestCase):
         fake_client = FakeClient()
         fake_user = types.SimpleNamespace(id="u-pag")
 
-        async def fake_get_global_client():
+        def fake_get_global_client():
             return fake_client
 
-        with patch.object(meta_mod, "_get_global_client", side_effect=fake_get_global_client):
+        with patch.object(meta_mod, "get_internal_http_client", side_effect=fake_get_global_client):
             res = await meta_mod.list_meta_artifacts(
                 artifact_name=None, importance=None, tag=None, q=None, user=fake_user
             )
@@ -732,7 +729,7 @@ class TestCognitionPushAndLocks(unittest.IsolatedAsyncioTestCase):
 
     def test_static_router_and_frontend_contracts(self) -> None:
         cognition_src = (
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "cognition.py"
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "cognition.py"
         ).read_text(encoding="utf-8")
         self.assertNotIn("async def get_cognition_stream", cognition_src)
         self.assertNotIn("def _get_cognition_state_sig", cognition_src)
@@ -748,10 +745,10 @@ class TestCognitionPushAndLocks(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/stream?token=", store_src)
 
         vault_src = (
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "vault.py"
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "vault.py"
         ).read_text(encoding="utf-8")
         self.assertNotIn("httpx.AsyncClient(", vault_src)
-        self.assertIn("_get_global_client", vault_src)
+        self.assertIn("get_internal_http_client", vault_src)
 
 
 if __name__ == "__main__":

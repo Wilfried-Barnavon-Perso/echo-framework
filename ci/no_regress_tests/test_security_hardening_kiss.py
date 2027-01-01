@@ -24,7 +24,6 @@ import sys
 import tarfile
 import tempfile
 import tokenize
-import tomllib
 import types
 import unittest
 from unittest import mock
@@ -1101,12 +1100,7 @@ class TestCryptoHardening(unittest.TestCase):
         self.assertEqual(req_matches, [], f"qdrant-client doit etre absent de requirements.txt (reçu: {req_matches})")
 
         toml_path = REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml"
-        pyproject = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-        all_deps = list(pyproject.get("project", {}).get("dependencies", []))
-        for group_deps in pyproject.get("project", {}).get("optional-dependencies", {}).values():
-            all_deps.extend(group_deps)
-        toml_matches = [str(dep).strip() for dep in all_deps if re.match(r"(?i)^qdrant-client\b", str(dep).strip())]
-        self.assertEqual(toml_matches, [], f"qdrant-client doit etre absent de pyproject.toml (reçu: {toml_matches})")
+        self.assertFalse(toml_path.exists(), "pyproject.toml Open WebUI doit être supprimé en V7")
 
 
 if __name__ == "__main__":

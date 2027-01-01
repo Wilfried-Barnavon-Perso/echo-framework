@@ -1,317 +1,175 @@
-import { WEBUI_API_BASE_URL } from '$lib/constants';
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-export type AutomationTerminalConfig = {
-	server_id: string;
-	cwd?: string;
-};
+import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { apiRequest } from '../http';
+
+const AUTOMATIONS_BASE = `${WEBUI_API_BASE_URL}/automations`;
 
 export type AutomationTargetType = 'chat' | 'existing_chat' | 'persistent_chat' | 'channel';
 
-export type AutomationTarget = {
+export interface AutomationTarget {
 	type: AutomationTargetType;
 	channel_id?: string | null;
 	chat_id?: string | null;
-};
+}
 
-export type AutomationData = {
+export interface AutomationTerminalConfig {
+	server_id: string;
+	cwd?: string | null;
+}
+
+export interface AutomationData {
 	prompt: string;
 	model_id: string;
 	rrule: string;
-	terminal?: AutomationTerminalConfig;
+	terminal?: AutomationTerminalConfig | null;
 	target?: AutomationTarget | null;
-};
+}
 
-export type AutomationForm = {
+export interface AutomationRunModel {
+	id: string;
+	automation_id: string;
+	chat_id?: string | null;
+	status: 'queued' | 'running' | 'success' | 'error' | string;
+	error?: string | null;
+	created_at: number;
+}
+
+export interface AutomationModel {
+	id: string;
+	user_id: string;
+	folder_id?: string | null;
+	name: string;
+	data: AutomationData;
+	meta?: Record<string, unknown> | null;
+	is_active: boolean;
+	last_run_at?: number | null;
+	next_run_at?: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AutomationResponse extends AutomationModel {
+	last_run?: AutomationRunModel | null;
+	next_runs?: number[] | null;
+	target_chat_title?: string | null;
+	target_chat_exists?: boolean | null;
+}
+
+export interface AutomationForm {
 	name: string;
 	folder_id?: string | null;
 	data: AutomationData;
-	meta?: {
-		system_prompt?: string;
-		temperature?: number;
-		max_tokens?: number;
-		webhook?: string;
-	};
+	meta?: Record<string, unknown> | null;
 	is_active?: boolean;
-};
+}
 
-export type AutomationRunModel = {
-	id: string;
-	automation_id: string;
-	chat_id: string | null;
-	status: string;
-	error: string | null;
-	created_at: number;
-};
+export interface AutomationListResponse {
+	items: AutomationResponse[];
+	total: number;
+}
 
-export type AutomationResponse = {
-	id: string;
-	user_id: string;
-	folder_id: string | null;
-	name: string;
-	data: AutomationData;
-	meta: Record<string, any> | null;
-	is_active: boolean;
-	last_run_at: number | null;
-	next_run_at: number | null;
+export interface ListAutomationsParams {
+	query?: string;
+	status?: 'active' | 'paused' | string;
+	folder_id?: string;
+	page?: number;
+}
 
-	created_at: number;
-	updated_at: number;
-	last_run: AutomationRunModel | null;
-	next_runs: number[] | null;
-	target_chat_title?: string | null;
-	target_chat_exists?: boolean | null;
-};
+export async function listAutomations(
+	token = '',
+	params: ListAutomationsParams = {}
+): Promise<AutomationListResponse> {
+	const qs = new URLSearchParams();
+	if (params.query) qs.set('query', params.query);
+	if (params.status) qs.set('status', params.status);
+	if (params.folder_id) qs.set('folder_id', params.folder_id);
+	qs.set('page', String(params.page ?? 1));
+	return apiRequest<AutomationListResponse>(`${AUTOMATIONS_BASE}/list?${qs.toString()}`, {
+		method: 'GET',
+		token
+	});
+}
 
-export const getAutomationItems = async (
+export async function getAutomationById(
 	token: string,
-	query: string | null,
-	status: string | null,
-	page: number,
-	folder_id?: string | null
-): Promise<{ items: AutomationResponse[]; total: number }> => {
-	let error = null;
-
-	const searchParams = new URLSearchParams();
-	if (query) {
-		searchParams.append('query', query);
-	}
-	if (status && status !== 'all') {
-		searchParams.append('status', status);
-	}
-	if (page) {
-		searchParams.append('page', page.toString());
-	}
-	if (folder_id !== undefined && folder_id !== null) {
-		searchParams.append('folder_id', folder_id);
-	}
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/list?${searchParams.toString()}`, {
+	id: string
+): Promise<AutomationResponse> {
+	return apiRequest<AutomationResponse>(`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}`, {
 		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+		token
+	});
+}
 
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const createAutomation = async (token: string, form: AutomationForm) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/create`, {
+export async function createAutomation(
+	token: string,
+	form: AutomationForm
+): Promise<AutomationResponse> {
+	return apiRequest<AutomationResponse>(`${AUTOMATIONS_BASE}/create`, {
 		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify(form)
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+		token,
+		json: form
+	});
+}
 
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getAutomationById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/${id}`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const updateAutomationById = async (token: string, id: string, form: AutomationForm) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/${id}/update`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify(form)
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const toggleAutomationById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/${id}/toggle`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const runAutomationById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/${id}/run`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const deleteAutomationById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/automations/${id}/delete`, {
-		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getAutomationRuns = async (
+export async function updateAutomation(
 	token: string,
 	id: string,
-	skip: number = 0,
-	limit: number = 50
-) => {
-	let error = null;
+	form: AutomationForm
+): Promise<AutomationResponse> {
+	return apiRequest<AutomationResponse>(`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/update`, {
+		method: 'POST',
+		token,
+		json: form
+	});
+}
 
-	const res = await fetch(
-		`${WEBUI_API_BASE_URL}/automations/${id}/runs?skip=${skip}&limit=${limit}`,
-		{
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
-			}
-		}
-	)
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+export async function deleteAutomation(token: string, id: string): Promise<boolean> {
+	return apiRequest<boolean>(`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/delete`, {
+		method: 'DELETE',
+		token
+	});
+}
 
-	if (error) {
-		throw error;
-	}
+export async function toggleAutomation(
+	token: string,
+	id: string
+): Promise<AutomationResponse> {
+	return apiRequest<AutomationResponse>(`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/toggle`, {
+		method: 'POST',
+		token
+	});
+}
 
-	return res;
-};
+export async function runAutomation(token: string, id: string): Promise<AutomationResponse> {
+	return apiRequest<AutomationResponse>(`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/run`, {
+		method: 'POST',
+		token
+	});
+}
+
+export async function getAutomationRuns(
+	token: string,
+	id: string,
+	skip = 0,
+	limit = 50
+): Promise<AutomationRunModel[]> {
+	const qs = new URLSearchParams({ skip: String(skip), limit: String(limit) });
+	return apiRequest<AutomationRunModel[]>(
+		`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/runs?${qs.toString()}`,
+		{ method: 'GET', token }
+	);
+}
+
+export async function getAutomationRunById(
+	token: string,
+	id: string,
+	runId: string
+): Promise<AutomationRunModel> {
+	return apiRequest<AutomationRunModel>(
+		`${AUTOMATIONS_BASE}/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
+		{ method: 'GET', token }
+	);
+}

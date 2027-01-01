@@ -17,9 +17,8 @@
 
     <p>
       ECHO Framework est une architecture d'orchestration qui s'appuie sur le travail de la communauté Open Source et
-      des équipes de recherche publiant sous licences libres ou permissives. Les attributions légales complètes et le
-      périmètre dual des licences sont centralisés dans les fichiers racine <code>NOTICE</code> et
-      <code>CREDITS.md</code>.
+      des équipes de recherche publiant sous licences libres ou permissives. Les attributions légales complètes sont
+      centralisées dans les fichiers racine <code>NOTICE</code> et <code>CREDITS.md</code>.
     </p>
 
     <div class="note-box">
@@ -29,26 +28,14 @@
       </p>
     </div>
 
-    <h2>1. Régime de Licence Dual</h2>
+    <h2>1. Régime de Licence Unique (Apache 2.0)</h2>
     <p>
-      La distribution d'ECHO Framework relève de deux licences complémentaires, définies dans le fichier
-      <code>NOTICE</code> :
+      L'intégralité d'ECHO Framework — incluant le serveur ASGI souverain <code>echo_server</code> (Python 3.14) et
+      la SPA Svelte 5 Runes <code>ECHO-UI</code> (<code>16-docker-echo-webui/</code>) — est distribuée sous licence
+      <strong>Apache License 2.0</strong> (voir le fichier racine <code>LICENSE</code>), sans plafond d'utilisateurs
+      imposé par une licence tierce. Conformément à la <strong>Section 4(d)</strong> de l'Apache License 2.0, toute
+      redistribution ou œuvre dérivée doit conserver une copie lisible du fichier d'attribution <code>NOTICE</code>.
     </p>
-    <ul>
-      <li><strong>Composants originaux d'ECHO Framework :</strong> Copyright 2025-2026 Wilfried BARNAVON. Distribués sous licence <strong>Apache License 2.0</strong> (voir le fichier racine <code>LICENSE</code>). Conformément à la <strong>Section 4(d)</strong> de l'Apache License 2.0, toute redistribution ou œuvre dérivée doit conserver une copie lisible du fichier d'attribution <code>NOTICE</code>.</li>
-      <li><strong>Interface web <code>ECHO-UI</code> :</strong> œuvre dérivée d'<strong>Open WebUI v0.13.2</strong> (Copyright &copy; 2023- Open WebUI Inc., créé par Timothy Jaeryang Baek), régie par l'<strong>Open WebUI License</strong> (<code>16-docker-echo-webui/LICENSE</code> et <code>16-docker-echo-webui/LICENSE_HISTORY</code>).</li>
-    </ul>
-
-    <div class="warning-box">
-      <h4>Conformité Open WebUI License — Clause 4</h4>
-      <p>
-        Conformément à la Clause 4 de l'Open WebUI License, l'adaptation de marque <code>ECHO-UI</code> est réservée
-        aux déploiements ne dépassant pas <strong>50 utilisateurs finaux actifs sur toute période glissante de 30 jours</strong>.
-        Un plafond technique par défaut à 50 comptes est appliqué afin de préserver cette conformité. Toute suppression
-        ou élévation de ce seuil tout en conservant la marque <code>ECHO-UI</code> requiert l'accord écrit préalable ou
-        une licence Enterprise auprès d'Open WebUI Inc., ou de rétablir la marque originale Open WebUI.
-      </p>
-    </div>
 
     <h2>2. Les Fondations (Tier 1)</h2>
     <p>Ces projets forment l'ossature structurelle du framework ECHO.</p>
@@ -62,9 +49,14 @@
       </thead>
       <tbody>
         <tr>
-          <td><strong><a href="https://github.com/open-webui/open-webui" target="_blank" rel="noopener">Open WebUI</a></strong> (v0.13.2)</td>
-          <td>Socle hôte et interface web initiale dont est dérivée <code>ECHO-UI</code>.</td>
-          <td><span class="badge badge-orange">Open WebUI License (Clause 4)</span></td>
+          <td><strong><a href="https://fastapi.tiangolo.com/" target="_blank" rel="noopener">FastAPI</a> &amp; <a href="https://www.uvicorn.org/" target="_blank" rel="noopener">Uvicorn</a></strong></td>
+          <td>Socle ASGI souverain propulsant le serveur <code>echo_server</code> et les API internes.</td>
+          <td><span class="badge badge-blue">MIT / BSD-3-Clause</span></td>
+        </tr>
+        <tr>
+          <td><strong><a href="https://svelte.dev/" target="_blank" rel="noopener">SvelteKit</a></strong></td>
+          <td>Framework réactif Svelte 5 Runes propulsant l'interface souveraine <code>ECHO-UI</code>.</td>
+          <td><span class="badge badge-blue">MIT</span></td>
         </tr>
         <tr>
           <td><strong><a href="https://ai.google.dev/" target="_blank" rel="noopener">Google Gemini</a></strong></td>
@@ -320,7 +312,7 @@
       <a class="page-nav-next" href="23_registre_audit_confidentialite.html">23. Registre d'Audit &amp; Confidentialité &rarr;</a>
     </nav>
 
-    <footer>ECHO Framework - Version 6.69.18 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
+    <footer>ECHO Framework - Version 7.0.0 - Copyright &copy; 2025-2026 Wilfried BARNAVON - Licence Apache 2.0</footer>
   </main>
 
   <script src="nav.js"></script>

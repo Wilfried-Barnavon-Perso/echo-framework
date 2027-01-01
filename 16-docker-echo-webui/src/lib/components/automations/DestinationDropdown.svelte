@@ -1,513 +1,172 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
 	import { getContext, onDestroy } from 'svelte';
-	import { fly } from 'svelte/transition';
-
-	import { decodeString } from '$lib/utils';
-	import { getChatList, getChatListBySearchText } from '$lib/apis/chats';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import { searchUserChats } from '$lib/apis/chats';
 	import type { AutomationTargetType } from '$lib/apis/automations';
+	import { user } from '$lib/stores';
+	import { echoChannelsList } from '$lib/stores/echo';
+	import type { ChatListItem } from '$lib/types';
 
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
-	import ChatBubble from '$lib/components/icons/ChatBubble.svelte';
-	import Check from '$lib/components/icons/Check.svelte';
-	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
-	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
-	import Folder from '$lib/components/icons/Folder.svelte';
-	import Hashtag from '$lib/components/icons/Hashtag.svelte';
-	import Search from '$lib/components/icons/Search.svelte';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	const i18n = getContext('i18n');
+	let {
+		targetType = $bindable<AutomationTargetType>('chat'),
+		chatId = $bindable<string | null>(null),
+		channelId = $bindable<string | null>(null),
+		chatTitle = $bindable(''),
+		idPrefix = 'automation-dest'
+	}: {
+		targetType?: AutomationTargetType;
+		chatId?: string | null;
+		channelId?: string | null;
+		chatTitle?: string;
+		idPrefix?: string;
+	} = $props();
 
-	export let target_type: AutomationTargetType = 'chat';
-	export let channel_id = '';
-	export let folder_id = '';
-	export let chat_id = '';
-	export let chat_title = '';
-	export let chat_exists: boolean | null = null;
-	export let folders: any[] = [];
-	export let channels: any[] = [];
-	export let side: 'top' | 'bottom' = 'top';
-	export let align: 'start' | 'end' = 'start';
-	export let onChange: () => void = () => {};
+	let chatQuery = $state('');
+	let chatResults = $state<ChatListItem[]>([]);
+	let timer: ReturnType<typeof setTimeout> | null = null;
 
-	let show = false;
-	let tab: '' | 'folders' | 'chats' | 'channels' = '';
-	let folderSearch = '';
-	let channelSearch = '';
-	let chatSearch = '';
-	let chatsList: any[] = [];
-	let chatsLoading = false;
-	let chatSearchTimer: ReturnType<typeof setTimeout> | null = null;
+	const masterChannels = $derived(
+		$echoChannelsList.filter((c) => Boolean($user?.id) && c.master_uid === $user?.id)
+	);
+
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
+
+	const runChatSearch = async (term: string) => {
+		const cleaned = term.trim();
+		if (!cleaned) {
+			chatResults = [];
+			return;
+		}
+		try {
+			chatResults = await searchUserChats(getToken(), cleaned, { page: 1 });
+		} catch {
+			chatResults = [];
+		}
+	};
+
+	const scheduleSearch = () => {
+		if (timer) clearTimeout(timer);
+		timer = setTimeout(() => void runChatSearch(chatQuery), 250);
+	};
+
+	const handleTypeChange = (next: AutomationTargetType) => {
+		targetType = next;
+		if (next === 'chat') {
+			chatId = null;
+			channelId = null;
+			chatTitle = '';
+		} else if (next === 'channel') {
+			chatId = null;
+			chatTitle = '';
+			if (!channelId && masterChannels[0]) {
+				channelId = masterChannels[0].channel_id;
+			}
+		} else {
+			channelId = null;
+		}
+	};
 
 	onDestroy(() => {
-		if (chatSearchTimer) {
-			clearTimeout(chatSearchTimer);
-		}
+		if (timer) clearTimeout(timer);
 	});
-
-	const folderName = (folder: any) => decodeString(folder?.name ?? $i18n.t('Folder'));
-	const channelName = (channel: any) => channel?.name || $i18n.t('Channel');
-
-	$: folderOptions = [...((folders ?? []) as any[])]
-		.filter((folder) => folder?.id && !folder?.shared)
-		.sort((a, b) => folderName(a).localeCompare(folderName(b)));
-	$: folderById = new Map(folderOptions.map((folder) => [folder.id, folder]));
-	$: channelOptions = (channels ?? [])
-		.filter((channel) => channel?.id && channel.type !== 'dm')
-		.sort((a, b) => channelName(a).localeCompare(channelName(b)));
-	$: selectedFolder = folderOptions.find((folder) => folder.id === folder_id);
-	$: selectedChannel = channelOptions.find((channel) => channel.id === channel_id);
-
-	const folderPath = (folder: any) => {
-		const names: string[] = [];
-		const seen = new Set<string>();
-		let current = folder;
-
-		while (current?.parent_id && !seen.has(current.parent_id)) {
-			seen.add(current.parent_id);
-			const parent = folderById.get(current.parent_id);
-			if (!parent) break;
-			names.unshift(folderName(parent));
-			current = parent;
-		}
-
-		return names.join(' / ');
-	};
-
-	$: destinationLabel =
-		target_type === 'channel'
-			? selectedChannel
-				? `#${channelName(selectedChannel)}`
-				: $i18n.t('Choose channel')
-			: target_type === 'existing_chat'
-				? chat_title || $i18n.t('echo.automation.existing_chat')
-				: target_type === 'persistent_chat'
-					? chat_title
-						? `${$i18n.t('echo.automation.dedicated_chat')} · ${chat_title}`
-						: selectedFolder
-							? `${$i18n.t('echo.automation.dedicated_chat')} · ${folderName(selectedFolder)}`
-							: $i18n.t('echo.automation.dedicated_chat')
-					: selectedFolder
-						? folderName(selectedFolder)
-						: $i18n.t('New chat');
-	$: normalizedFolderSearch = folderSearch.trim().toLowerCase();
-	$: filteredFolderOptions = normalizedFolderSearch
-		? folderOptions.filter((folder) =>
-				`${folderName(folder)} ${folderPath(folder)}`.toLowerCase().includes(normalizedFolderSearch)
-			)
-		: folderOptions;
-	$: normalizedChannelSearch = channelSearch.trim().toLowerCase();
-	$: filteredChannelOptions = normalizedChannelSearch
-		? channelOptions.filter((channel) =>
-				channelName(channel).toLowerCase().includes(normalizedChannelSearch)
-			)
-		: channelOptions;
-
-	const loadChats = async (query = '') => {
-		chatsLoading = true;
-		try {
-			const trimmed = query.trim();
-			const res = trimmed
-				? await getChatListBySearchText(localStorage.token, trimmed, 1)
-				: await getChatList(localStorage.token, 1, true, true);
-			chatsList = Array.isArray(res) ? res : [];
-		} catch {
-			chatsList = [];
-		} finally {
-			chatsLoading = false;
-		}
-	};
-
-	const openChatsTab = () => {
-		tab = 'chats';
-		if (chatsList.length === 0 || !chatSearch.trim()) {
-			loadChats(chatSearch);
-		}
-	};
-
-	const handleChatSearchInput = () => {
-		if (chatSearchTimer) {
-			clearTimeout(chatSearchTimer);
-		}
-		chatSearchTimer = setTimeout(() => {
-			loadChats(chatSearch);
-		}, 250);
-	};
-
-	const selectChat = () => {
-		target_type = 'chat';
-		channel_id = '';
-		folder_id = '';
-		chat_id = '';
-		chat_title = '';
-		chat_exists = null;
-		show = false;
-		tab = '';
-		onChange();
-	};
-
-	const selectPersistentChat = () => {
-		const switchingMode = target_type !== 'persistent_chat';
-		target_type = 'persistent_chat';
-		channel_id = '';
-		if (switchingMode || chat_exists === false) {
-			chat_id = '';
-			chat_title = '';
-			chat_exists = null;
-		}
-		show = false;
-		tab = '';
-		onChange();
-	};
-
-	const selectExistingChat = (chat: any) => {
-		target_type = 'existing_chat';
-		chat_id = chat.id;
-		chat_title = chat.title || $i18n.t('New chat');
-		chat_exists = true;
-		folder_id = '';
-		channel_id = '';
-		show = false;
-		tab = '';
-		chatSearch = '';
-		onChange();
-	};
-
-	const selectFolder = (id: string) => {
-		if (target_type !== 'persistent_chat') {
-			target_type = 'chat';
-			chat_id = '';
-			chat_title = '';
-			chat_exists = null;
-		}
-		channel_id = '';
-		folder_id = id;
-		show = false;
-		tab = '';
-		folderSearch = '';
-		onChange();
-	};
-
-	const selectChannel = (id: string) => {
-		target_type = 'channel';
-		channel_id = id;
-		folder_id = '';
-		chat_id = '';
-		chat_title = '';
-		chat_exists = null;
-		show = false;
-		tab = '';
-		channelSearch = '';
-		onChange();
-	};
 </script>
 
-<Dropdown
-	bind:show
-	{side}
-	{align}
-	onOpenChange={(state) => {
-		if (!state) {
-			tab = '';
-			folderSearch = '';
-			channelSearch = '';
-			chatSearch = '';
-			if (chatSearchTimer) {
-				clearTimeout(chatSearchTimer);
-				chatSearchTimer = null;
-			}
-		}
-	}}
->
-	<button
-		type="button"
-		class="relative h-8 max-w-[11rem] flex items-center gap-1.5 px-2.5 py-1.5 bg-transparent rounded-2xl text-xs font-normal text-gray-600 transition hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+<div class="flex flex-col gap-2 text-xs">
+	<label for="{idPrefix}-type" class="font-medium text-gray-700 dark:text-gray-300">
+		{$i18n.t('echo.automations.destination_label', { defaultValue: 'Destination' })}
+	</label>
+	<select
+		id="{idPrefix}-type"
+		name="{idPrefix}_type"
+		value={targetType}
+		onchange={(e) => handleTypeChange((e.currentTarget as HTMLSelectElement).value as AutomationTargetType)}
+		class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
 	>
-		{#if target_type === 'channel'}
-			<Hashtag className="size-3.5 shrink-0" />
-		{:else if target_type === 'chat' && folder_id}
-			<Folder className="size-3.5 shrink-0" />
-		{:else}
-			<ChatBubble className="size-3.5 shrink-0" />
-		{/if}
-		<span class="min-w-0 truncate">{destinationLabel}</span>
-		<ChevronDown className="size-2.5 shrink-0" strokeWidth="2.5" />
-	</button>
+		<option value="chat">{$i18n.t('echo.automations.target_new_chat', { defaultValue: 'New chat each run' })}</option>
+		<option value="persistent_chat">{$i18n.t('echo.automation.dedicated_chat', { defaultValue: 'Dedicated chat' })}</option>
+		<option value="existing_chat">{$i18n.t('echo.automation.existing_chat', { defaultValue: 'Existing chat' })}</option>
+		<option value="channel">{$i18n.t('echo.automations.target_channel', { defaultValue: 'Channel (owner only)' })}</option>
+	</select>
 
-	<div slot="content">
-		<DropdownMenu className="w-72 max-h-72 overflow-hidden shadow-lg">
-			{#if tab === ''}
-				<div
-					class="max-h-72 overflow-y-auto overflow-x-hidden scrollbar-thin"
-					in:fly={{ x: -20, duration: 150 }}
-				>
+	{#if targetType === 'existing_chat' || targetType === 'persistent_chat'}
+		<div class="flex flex-col gap-1.5">
+			{#if chatId}
+				<div class="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-800">
+					<span class="truncate">{chatTitle || chatId}</span>
 					<button
 						type="button"
-						class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-							'chat' && !folder_id
-							? 'text-gray-900 dark:text-gray-100'
-							: 'text-gray-700 dark:text-gray-300'}"
-						on:click={selectChat}
+						onclick={() => {
+							chatId = null;
+							chatTitle = '';
+						}}
+						class="text-[11px] text-gray-500 hover:text-gray-900 dark:hover:text-gray-100"
 					>
-						<div class="flex min-w-0 items-center gap-1.5">
-							<ChatBubble className="size-3.5 shrink-0" />
-							<span class="min-w-0 truncate">{$i18n.t('New chat')}</span>
-						</div>
-						{#if target_type === 'chat' && !folder_id}
-							<Check className="size-3.5 shrink-0" strokeWidth="2" />
-						{/if}
+						{$i18n.t('echo.common.delete')}
 					</button>
-
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-						'persistent_chat'
-							? 'text-gray-900 dark:text-gray-100'
-							: 'text-gray-700 dark:text-gray-300'}"
-						on:click={selectPersistentChat}
-					>
-						<div class="flex min-w-0 items-center gap-1.5">
-							<ChatBubble className="size-3.5 shrink-0" />
-							<span class="min-w-0 truncate">{$i18n.t('echo.automation.dedicated_chat')}</span>
-						</div>
-						{#if target_type === 'persistent_chat'}
-							<Check className="size-3.5 shrink-0" strokeWidth="2" />
-						{/if}
-					</button>
-
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {(target_type ===
-							'chat' ||
-							target_type === 'persistent_chat') &&
-						folder_id
-							? 'text-gray-900 dark:text-gray-100'
-							: 'text-gray-700 dark:text-gray-300'}"
-						on:click={() => (tab = 'folders')}
-					>
-						<div class="flex min-w-0 items-center gap-1.5">
-							<Folder className="size-3.5 shrink-0" />
-							<span class="min-w-0 truncate">
-								{selectedFolder ? folderName(selectedFolder) : $i18n.t('Folder')}
-							</span>
-						</div>
-						<div class="flex shrink-0 items-center gap-1 text-gray-500">
-							{#if (target_type === 'chat' || target_type === 'persistent_chat') && folder_id}
-								<Check className="size-3.5" strokeWidth="2" />
-							{/if}
-							<ChevronRight />
-						</div>
-					</button>
-
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-						'existing_chat'
-							? 'text-gray-900 dark:text-gray-100'
-							: 'text-gray-700 dark:text-gray-300'}"
-						on:click={openChatsTab}
-					>
-						<div class="flex min-w-0 items-center gap-1.5">
-							<ChatBubble className="size-3.5 shrink-0" />
-							<span class="min-w-0 truncate">
-								{target_type === 'existing_chat' && chat_title
-									? chat_title
-									: $i18n.t('echo.automation.existing_chat')}
-							</span>
-						</div>
-						<div class="flex shrink-0 items-center gap-1 text-gray-500">
-							{#if target_type === 'existing_chat'}
-								<Check className="size-3.5" strokeWidth="2" />
-							{/if}
-							<ChevronRight />
-						</div>
-					</button>
-
-					{#if channelOptions.length > 0 || target_type === 'channel'}
-						<button
-							type="button"
-							class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-							'channel'
-								? 'text-gray-900 dark:text-gray-100'
-								: 'text-gray-700 dark:text-gray-300'}"
-							on:click={() => (tab = 'channels')}
-						>
-							<div class="flex min-w-0 items-center gap-1.5">
-								<Hashtag className="size-3.5 shrink-0" />
-								<span class="min-w-0 truncate">
-									{selectedChannel ? channelName(selectedChannel) : $i18n.t('Channel')}
-								</span>
-							</div>
-							<div class="flex shrink-0 items-center gap-1 text-gray-500">
-								{#if target_type === 'channel'}
-									<Check className="size-3.5" strokeWidth="2" />
-								{/if}
-								<ChevronRight />
-							</div>
-						</button>
-					{/if}
 				</div>
-			{:else if tab === 'folders'}
-				<div class="flex max-h-72 flex-col overflow-hidden" in:fly={{ x: 20, duration: 150 }}>
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full shrink-0 cursor-pointer items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-						on:click={() => (tab = '')}
-					>
-						<ChevronLeft />
-						<span>{$i18n.t('Folders')}</span>
-					</button>
-
-					<div class="flex shrink-0 items-center gap-1.5 px-2 py-1">
-						<Search className="size-3.5 shrink-0" strokeWidth="2.5" />
-						<input
-							bind:value={folderSearch}
-							class="w-full bg-transparent text-[0.8125rem] outline-hidden"
-							placeholder={$i18n.t('Search folders')}
-							autocomplete="off"
-							on:click|stopPropagation
-						/>
-					</div>
-
-					<div class="overflow-y-auto scrollbar-thin">
-						{#each filteredFolderOptions as folder (folder.id)}
-							{@const path = folderPath(folder)}
-							<button
-								type="button"
-								class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {(target_type ===
-									'chat' ||
-									target_type === 'persistent_chat') &&
-								folder_id === folder.id
-									? 'text-gray-900 dark:text-gray-100'
-									: 'text-gray-700 dark:text-gray-300'}"
-								title={path ? `${path} / ${folderName(folder)}` : folderName(folder)}
-								on:click={() => selectFolder(folder.id)}
-							>
-								<div class="flex min-w-0 items-center gap-1.5">
-									<Folder className="size-3.5 shrink-0" />
-									<span class="min-w-0 truncate">{folderName(folder)}</span>
-									{#if path}
-										<span
-											class="min-w-0 truncate text-[0.6875rem] text-gray-400 dark:text-gray-500"
-										>
-											{path}
-										</span>
-									{/if}
-								</div>
-								{#if (target_type === 'chat' || target_type === 'persistent_chat') && folder_id === folder.id}
-									<Check className="size-3.5 shrink-0" strokeWidth="2" />
-								{/if}
-							</button>
-						{:else}
-							<div class="px-2 py-1 text-[0.6875rem] text-gray-500 dark:text-gray-400">
-								{folderOptions.length > 0 ? $i18n.t('No results found') : $i18n.t('No folders')}
-							</div>
-						{/each}
-					</div>
-				</div>
-			{:else if tab === 'chats'}
-				<div class="flex max-h-72 flex-col overflow-hidden" in:fly={{ x: 20, duration: 150 }}>
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full shrink-0 cursor-pointer items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-						on:click={() => (tab = '')}
-					>
-						<ChevronLeft />
-						<span>{$i18n.t('echo.automation.existing_chat')}</span>
-					</button>
-
-					<div class="flex shrink-0 items-center gap-1.5 px-2 py-1">
-						<Search className="size-3.5 shrink-0" strokeWidth="2.5" />
-						<input
-							bind:value={chatSearch}
-							on:input={handleChatSearchInput}
-							class="w-full bg-transparent text-[0.8125rem] outline-hidden"
-							placeholder={$i18n.t('echo.automation.search_chats')}
-							autocomplete="off"
-							on:click|stopPropagation
-						/>
-					</div>
-
-					<div class="overflow-y-auto scrollbar-thin">
-						{#if chatsLoading}
-							<div class="px-2 py-1 text-[0.6875rem] text-gray-500 dark:text-gray-400">
-								{$i18n.t('Loading...')}
-							</div>
-						{:else}
-							{#each chatsList as chat (chat.id)}
-								<button
-									type="button"
-									class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-										'existing_chat' && chat_id === chat.id
-										? 'text-gray-900 dark:text-gray-100'
-										: 'text-gray-700 dark:text-gray-300'}"
-									on:click={() => selectExistingChat(chat)}
-								>
-									<div class="flex min-w-0 items-center gap-1.5">
-										<ChatBubble className="size-3.5 shrink-0" />
-										<span class="min-w-0 truncate">{chat.title || $i18n.t('New chat')}</span>
-									</div>
-									{#if target_type === 'existing_chat' && chat_id === chat.id}
-										<Check className="size-3.5 shrink-0" strokeWidth="2" />
-									{/if}
-								</button>
-							{:else}
-								<div class="px-2 py-1 text-[0.6875rem] text-gray-500 dark:text-gray-400">
-									{$i18n.t('No chats found')}
-								</div>
-							{/each}
-						{/if}
-					</div>
-				</div>
-			{:else if tab === 'channels'}
-				<div class="flex max-h-72 flex-col overflow-hidden" in:fly={{ x: 20, duration: 150 }}>
-					<button
-						type="button"
-						class="flex h-[1.6875rem] w-full shrink-0 cursor-pointer items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-						on:click={() => (tab = '')}
-					>
-						<ChevronLeft />
-						<span>{$i18n.t('Channels')}</span>
-					</button>
-
-					<div class="flex shrink-0 items-center gap-1.5 px-2 py-1">
-						<Search className="size-3.5 shrink-0" strokeWidth="2.5" />
-						<input
-							bind:value={channelSearch}
-							class="w-full bg-transparent text-[0.8125rem] outline-hidden"
-							placeholder={$i18n.t('Search channels')}
-							autocomplete="off"
-							on:click|stopPropagation
-						/>
-					</div>
-
-					<div class="overflow-y-auto scrollbar-thin">
-						{#each filteredChannelOptions as channel (channel.id)}
-							<button
-								type="button"
-								class="flex h-[1.6875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100 {target_type ===
-									'channel' && channel_id === channel.id
-									? 'text-gray-900 dark:text-gray-100'
-									: 'text-gray-700 dark:text-gray-300'}"
-								on:click={() => selectChannel(channel.id)}
-							>
-								<div class="flex min-w-0 items-center gap-1.5">
-									<Hashtag className="size-3.5 shrink-0" />
-									<span class="min-w-0 truncate">{channelName(channel)}</span>
-								</div>
-								{#if target_type === 'channel' && channel_id === channel.id}
-									<Check className="size-3.5 shrink-0" strokeWidth="2" />
-								{/if}
-							</button>
-						{:else}
-							<div class="px-2 py-1 text-[0.6875rem] text-gray-500 dark:text-gray-400">
-								{channelOptions.length > 0 ? $i18n.t('No results found') : $i18n.t('No channels')}
-							</div>
-						{/each}
-					</div>
-				</div>
+			{:else if targetType === 'persistent_chat'}
+				<p class="text-[11px] text-gray-500">
+					{$i18n.t('echo.automation.dedicated_chat_first_run', {
+						defaultValue: 'Dedicated chat (created on first run)'
+					})}
+				</p>
 			{/if}
-		</DropdownMenu>
-	</div>
-</Dropdown>
+
+			<input
+				id="{idPrefix}-chat-search"
+				name="{idPrefix}_chat_search"
+				type="search"
+				bind:value={chatQuery}
+				oninput={scheduleSearch}
+				placeholder={$i18n.t('echo.automation.search_chats', { defaultValue: 'Search chats' })}
+				class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950"
+			/>
+
+			{#if chatResults.length > 0}
+				<ul class="max-h-36 overflow-y-auto rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
+					{#each chatResults as item (item.id)}
+						<li>
+							<button
+								type="button"
+								onclick={() => {
+									chatId = item.id;
+									chatTitle = item.title || item.id;
+									chatQuery = '';
+									chatResults = [];
+								}}
+								class="block w-full truncate px-2.5 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-800"
+							>
+								{item.title || item.id}
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+	{:else if targetType === 'channel'}
+		{#if masterChannels.length === 0}
+			<p class="text-[11px] text-amber-600 dark:text-amber-400">
+				{$i18n.t('echo.automations.no_master_channels', {
+					defaultValue: 'No owned channels available.'
+				})}
+			</p>
+		{:else}
+			<select
+				id="{idPrefix}-channel"
+				name="{idPrefix}_channel_id"
+				value={channelId ?? ''}
+				onchange={(e) => (channelId = (e.currentTarget as HTMLSelectElement).value || null)}
+				class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs dark:border-gray-700 dark:bg-gray-950"
+			>
+				{#each masterChannels as ch (ch.channel_id)}
+					<option value={ch.channel_id}>{ch.title}</option>
+				{/each}
+			</select>
+		{/if}
+	{/if}
+</div>

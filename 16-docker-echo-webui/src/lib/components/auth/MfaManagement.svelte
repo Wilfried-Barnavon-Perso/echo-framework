@@ -1,78 +1,219 @@
-<script context="module" lang="ts">
-	import type { MfaChallenge } from '$lib/apis/auths/mfa';
-	export type MfaManagementFlow =
-		| { challenge: MfaChallenge }
-		| { code: string; recovery: boolean; token: string };
-</script>
-
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { mfaRequest } from '$lib/apis/auths/mfa';
-	import { user } from '$lib/stores';
-	import MfaChallengeForm from './MfaChallenge.svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import {
+		confirmMfaEnroll,
+		getMfaStatus,
+		regenerateMfaRecoveryCodes,
+		replaceMfaAuthenticator,
+		startMfaEnroll
+	} from '$lib/apis/auths/mfa';
+	import type { MfaEnrollResponse, MfaStatus } from '$lib/types';
 	import MfaRecoveryCodes from './MfaRecoveryCodes.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	import Badge from '$lib/components/common/Badge.svelte';
 
-	const i18n: any = getContext('i18n');
-	export let flow: MfaManagementFlow;
-	export let onClose: () => void;
-	let codes: string[] = [];
-	let error = '';
-	let reauthenticate = false;
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	const signIn = async () => {
-		localStorage.removeItem('token');
-		user.set(undefined);
-		await goto('/auth?state=logout&form=signin', { replaceState: true });
-		onClose();
-	};
+	let { token = '' }: { token?: string } = $props();
 
-	const cancel = async () => {
-		if (!$user) await signIn();
-		else onClose();
-	};
+	let status = $state<MfaStatus | null>(null);
+	let enrollData = $state<MfaEnrollResponse | null>(null);
+	let recoveryCodes = $state<string[]>([]);
+	let confirmCode = $state('');
+	let actionCode = $state('');
+	let loading = $state(false);
+	let errorMsg = $state('');
 
-	onMount(async () => {
-		if ('challenge' in flow) return;
+	async function loadStatus() {
+		loading = true;
+		errorMsg = '';
 		try {
-			const response = await mfaRequest(
-				'recovery/codes',
-				{ code: flow.code, recovery: flow.recovery },
-				flow.token
-			);
-			codes = response.recovery_codes;
-		} catch (e) {
-			reauthenticate = e instanceof Error && e.message === 'reauthentication_required';
-			error = reauthenticate
-				? $i18n.t('Sign in again before changing your authenticator settings.')
-				: e instanceof Error
-					? e.message
-					: String(e);
+			status = await getMfaStatus(token);
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.errors.generic');
+		} finally {
+			loading = false;
 		}
+	}
+
+	onMount(() => {
+		void loadStatus();
 	});
+
+	async function handleStartEnroll() {
+		loading = true;
+		errorMsg = '';
+		try {
+			enrollData = await startMfaEnroll(token);
+			confirmCode = '';
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.errors.generic');
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function handleConfirmEnroll(event: SubmitEvent) {
+		event.preventDefault();
+		if (!confirmCode.trim()) return;
+		loading = true;
+		errorMsg = '';
+		try {
+			const res = await confirmMfaEnroll(confirmCode.trim(), token);
+			if (Array.isArray(res.recovery_codes) && res.recovery_codes.length > 0) {
+				recoveryCodes = res.recovery_codes;
+			}
+			enrollData = null;
+			confirmCode = '';
+			await loadStatus();
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.mfa.invalid_code');
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function handleRegenerateCodes() {
+		if (!actionCode.trim()) return;
+		loading = true;
+		errorMsg = '';
+		try {
+			const res = await regenerateMfaRecoveryCodes(actionCode.trim(), token);
+			recoveryCodes = res.recovery_codes ?? [];
+			actionCode = '';
+			await loadStatus();
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.mfa.invalid_code');
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function handleReplaceAuthenticator() {
+		if (!actionCode.trim()) return;
+		loading = true;
+		errorMsg = '';
+		try {
+			enrollData = await replaceMfaAuthenticator(actionCode.trim(), token);
+			actionCode = '';
+			confirmCode = '';
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.mfa.invalid_code');
+		} finally {
+			loading = false;
+		}
+	}
 </script>
 
-<main id="main-content" class="flex min-h-screen items-center justify-center px-5 py-10">
-	<div class="w-full max-w-sm">
-		{#if 'challenge' in flow}
-			<MfaChallengeForm challenge={flow.challenge} onComplete={signIn} onCancel={cancel} />
-		{:else if codes.length}
-			<MfaRecoveryCodes {codes} onContinue={signIn} />
-		{:else if error}
-			<p role="alert" class="text-xs text-red-500">{error}</p>
-			<button
-				type="button"
-				class="mt-3 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-200"
-				on:click={reauthenticate ? signIn : cancel}
-			>
-				{reauthenticate || !$user ? $i18n.t('Sign in again') : $i18n.t('Back')}
-			</button>
-		{:else}
-			<div role="status" class="flex items-center justify-center gap-2 text-xs text-gray-500">
-				<Spinner />
-				{$i18n.t('Loading...')}
-			</div>
+<section class="flex flex-col gap-4 rounded-xl border border-gray-200 p-4 dark:border-gray-800">
+	<div class="flex items-center justify-between gap-2">
+		<div>
+			<h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+				{$i18n.t('echo.shell.mfa.manage_title')}
+			</h3>
+			<p class="text-xs text-gray-500 dark:text-gray-400">
+				{$i18n.t('echo.shell.mfa.manage_description')}
+			</p>
+		</div>
+		{#if status}
+			<Badge tone={status.enabled ? 'success' : 'neutral'}>
+				{status.enabled ? $i18n.t('echo.shell.mfa.enabled') : $i18n.t('echo.shell.mfa.disabled')}
+			</Badge>
 		{/if}
 	</div>
-</main>
+
+	{#if errorMsg}
+		<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300" role="alert">
+			{errorMsg}
+		</div>
+	{/if}
+
+	{#if recoveryCodes.length > 0}
+		<MfaRecoveryCodes codes={recoveryCodes} onConfirmed={() => (recoveryCodes = [])} />
+	{:else if enrollData}
+		<form class="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700" onsubmit={handleConfirmEnroll}>
+			{#if enrollData.qr_code}
+				<img src={enrollData.qr_code} alt="TOTP QR" class="mx-auto size-40 rounded-md bg-white p-2" />
+			{/if}
+			{#if enrollData.secret}
+				<p class="text-center font-mono text-xs select-all text-gray-700 dark:text-gray-300">
+					{enrollData.secret}
+				</p>
+			{/if}
+			<input
+		id="echo-lib-components-auth-mfamanagement-1"
+		name="echo-lib-components-auth-mfamanagement-1"
+				type="text"
+				bind:value={confirmCode}
+				inputmode="numeric"
+				autocomplete="one-time-code"
+				placeholder="123456"
+				required
+				class="w-full rounded-lg border border-gray-300 bg-transparent px-3 py-2 text-center font-mono text-sm tracking-widest outline-none dark:border-gray-700"
+			/>
+			<div class="flex justify-end gap-2">
+				<button
+					type="button"
+					class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs dark:border-gray-700"
+					onclick={() => (enrollData = null)}
+				>
+					{$i18n.t('echo.shell.common.cancel')}
+				</button>
+				<button
+					type="submit"
+					disabled={loading || !confirmCode.trim()}
+					class="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-gray-900"
+				>
+					{$i18n.t('echo.shell.mfa.confirm_enroll')}
+				</button>
+			</div>
+		</form>
+	{:else if status?.enabled}
+		<div class="flex flex-col gap-2">
+			{#if typeof status.recovery_codes_remaining === 'number'}
+				<p class="text-xs text-gray-500 dark:text-gray-400">
+					{$i18n.t('echo.shell.mfa.remaining_codes', { count: status.recovery_codes_remaining })}
+				</p>
+			{/if}
+			<input
+		id="echo-lib-components-auth-mfamanagement-2"
+		name="echo-lib-components-auth-mfamanagement-2"
+				type="text"
+				bind:value={actionCode}
+				inputmode="numeric"
+				autocomplete="one-time-code"
+				placeholder={$i18n.t('echo.shell.mfa.totp_prompt')}
+				class="w-full rounded-lg border border-gray-300 bg-transparent px-3 py-2 font-mono text-xs outline-none dark:border-gray-700"
+			/>
+			<div class="flex flex-wrap gap-2">
+				<button
+					type="button"
+					disabled={loading || !actionCode.trim()}
+					class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-gray-700"
+					onclick={handleRegenerateCodes}
+				>
+					{$i18n.t('echo.shell.mfa.regenerate_codes')}
+				</button>
+				<button
+					type="button"
+					disabled={loading || !actionCode.trim()}
+					class="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium text-amber-700 disabled:opacity-50 dark:border-amber-700 dark:text-amber-300"
+					onclick={handleReplaceAuthenticator}
+				>
+					{$i18n.t('echo.shell.mfa.replace_authenticator')}
+				</button>
+			</div>
+		</div>
+	{:else}
+		<button
+			type="button"
+			disabled={loading}
+			class="self-start rounded-lg bg-gray-900 px-4 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-gray-900"
+			onclick={handleStartEnroll}
+		>
+			{$i18n.t('echo.shell.mfa.enable_button')}
+		</button>
+	{/if}
+</section>

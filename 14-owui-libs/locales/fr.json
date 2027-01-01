@@ -3625,5 +3625,8 @@
   "echo.workspace.prompts": "Prompts",
   "echo.workspace.skills": "Skills",
   "echo.workspace.title": "Espace",
-  "echo.workspace.vault": "Coffre & Identité"
+  "echo.workspace.vault": "Coffre & Identité",
+  "echo.composer.tool_permission_full": "Accès complet",
+  "echo.composer.tool_permission_ask": "Demander confirmation",
+  "echo.composer.tool_permission_auto": "Automatique"
 }

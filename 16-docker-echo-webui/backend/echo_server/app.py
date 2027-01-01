@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Sovereign FastAPI/ASGI Application
 author: Wilfried BARNAVON
-version: 7.0.0.2
+version: 7.0.0.3
 description: Point d'entrée ASGI souverain echo_server (lifespan, scheduler, HostRuntime, statiques, 18 routeurs /api/v1/* et 19 montages /echo/v1/*, Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.3: Lot V7-16 — Résolution /static/{asset_path} avec repli build/static, branding logo-echo et custom.css 200 (zéro 404/MIME JSON).
 # 7.0.0.2: Lot V7-10 — Montage des 14 routeurs SD3.2b, echo_mount (18 routeurs /echo/v1/*, echo_audio, inférence, WS /ws/edge-embed), démarrage scheduler_worker_loop et alignement signature _emit_wm_event.
 # 7.0.0.1: Lot V7-09 — Création de app.py (lifespan WAL, GET|HEAD /health, /api/version, /api/config, HostRuntime, routeurs auths/sessions/mfa/users).
 
@@ -24,7 +25,6 @@ from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
-from fastapi.staticfiles import StaticFiles
 
 from echo_server.echo.runtime import ensure_echo_sys_path
 
@@ -302,14 +302,46 @@ def _register_core_routes(app: FastAPI) -> None:
         return {"tasks": tasks}
 
 
+_BRANDING_STATIC_FALLBACKS = frozenset({"splash.png", "favicon.png", "favicon.ico", "apple-touch-icon.png"})
+
+
+def _resolve_static_asset(asset_path: str, eff_static: Path, eff_frontend: Path) -> Path | None:
+    rel = asset_path.strip().lstrip("/\\")
+    if not rel:
+        return None
+    for base in (eff_static, eff_frontend / "static"):
+        try:
+            base_resolved = base.resolve()
+            candidate = (base_resolved / rel).resolve()
+            if candidate.is_relative_to(base_resolved) and candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    if rel in _BRANDING_STATIC_FALLBACKS:
+        repo_logo = Path(__file__).resolve().parents[3] / "_assets" / "images" / "logo-echo.png"
+        for fallback in (eff_static / "favicon.png", repo_logo):
+            if fallback.is_file():
+                return fallback
+    return None
+
+
 def _mount_static_dirs(app: FastAPI, *, static_dir: Path | None = None, frontend_dir: Path | None = None) -> None:
     eff_static = static_dir or env.STATIC_DIR
-    if eff_static.is_dir():
-        app.mount("/static", StaticFiles(directory=str(eff_static)), name="static")
+    eff_frontend = frontend_dir or env.FRONTEND_BUILD_DIR
+
+    @app.get("/static/{asset_path:path}")
+    async def serve_static_asset(asset_path: str) -> Response:
+        found = _resolve_static_asset(asset_path, eff_static, eff_frontend)
+        if found is not None:
+            mime = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+            return FileResponse(found, media_type=mime)
+        if asset_path.strip().lstrip("/") == "custom.css":
+            return Response(content="", media_type="text/css")
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+
     pyodide_dir = eff_static / "pyodide"
     if pyodide_dir.is_dir():
         app.mount("/pyodide", CORSStaticFiles(directory=str(pyodide_dir)), name="pyodide")
-    eff_frontend = frontend_dir or env.FRONTEND_BUILD_DIR
     if eff_frontend.is_dir():
         app.mount("/", SPAStaticFiles(directory=str(eff_frontend), html=True), name="spa")
 

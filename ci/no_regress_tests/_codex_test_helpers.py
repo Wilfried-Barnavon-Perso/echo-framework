@@ -47,31 +47,30 @@ def load_module_with_stubs(
 
 
 def load_echo_storage_module(mod_name: str = "echo_test_storage_mod"):
-    """Charge open_webui/echo/storage.py avec stubs légers open_webui.*."""
+    """Charge echo_server/echo/storage.py avec stubs légers echo_server.*."""
     if mod_name in sys.modules:
         return sys.modules[mod_name]
 
-    owui_pkg = types.ModuleType("open_webui")
-    config_stub = types.ModuleType("open_webui.config")
-    config_stub.UPLOAD_DIR = "/tmp/echo_test_uploads"
-    constants_stub = types.ModuleType("open_webui.constants")
+    es_pkg = types.ModuleType("echo_server")
+    es_pkg.__path__ = []  # type: ignore[attr-defined]
+    constants_stub = types.ModuleType("echo_server.constants")
     constants_stub.ERROR_MESSAGES = types.SimpleNamespace(DEFAULT=lambda e="": str(e))
-    echo_pkg = types.ModuleType("open_webui.echo")
-    id_bridge_stub = types.ModuleType("open_webui.echo.identity_bridge")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    echo_pkg.__path__ = []  # type: ignore[attr-defined]
+    id_bridge_stub = types.ModuleType("echo_server.echo.identity_bridge")
     id_bridge_stub.ensure_user_identity_db = lambda uid: None
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     return load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "storage.py",
+        BACKEND_DIR / "echo_server" / "echo" / "storage.py",
         {
-            "open_webui": owui_pkg,
-            "open_webui.config": config_stub,
-            "open_webui.constants": constants_stub,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.identity_bridge": id_bridge_stub,
-            "open_webui.echo.runtime": runtime_stub,
+            "echo_server": es_pkg,
+            "echo_server.constants": constants_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.identity_bridge": id_bridge_stub,
+            "echo_server.echo.runtime": runtime_stub,
         },
     )
 
@@ -81,15 +80,12 @@ def load_codex_router_module(
     mod_name: str = "echo_test_codex_router",
     user_name: str = "Tester",
 ):
-    """Charge open_webui/echo/routers/codex.py avec stubs légers open_webui.*."""
+    """Charge echo_server/echo/routers/codex.py avec stubs légers echo_server.*."""
     if mod_name in sys.modules:
         return sys.modules[mod_name]
 
     async def _default_user():
         return types.SimpleNamespace(id="u_default", role="user", name=user_name)
-
-    class _ChatsStub:
-        detach_files_from_chat = mock.AsyncMock(return_value=[])
 
     async def _resolve_authorized_chat_owner(
         chat_id: str,
@@ -102,41 +98,30 @@ def load_codex_router_module(
         uid = str(getattr(user, "id", "") or "")
         return (uid, echo_paths.sanitize_echo_id(uid, fallback=""), None)
 
-    owui_pkg = types.ModuleType("open_webui")
-    owui_pkg.__path__ = []  # type: ignore[attr-defined]
-    echo_pkg = types.ModuleType("open_webui.echo")
-    echo_pkg.__path__ = []  # type: ignore[attr-defined]
-    http_utils_stub = types.ModuleType("open_webui.echo.http_utils")
-    http_utils_stub.resolve_authorized_chat_owner = _resolve_authorized_chat_owner
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
-    runtime_stub.ensure_echo_sys_path = lambda: None
-    storage_stub = types.ModuleType("open_webui.echo.storage")
-    storage_stub.EchoStorageProvider = storage_mod.EchoStorageProvider
-
-    models_pkg = types.ModuleType("open_webui.models")
-    models_pkg.__path__ = []  # type: ignore[attr-defined]
-    chats_stub = types.ModuleType("open_webui.models.chats")
-    chats_stub.Chats = _ChatsStub
-    chats_stub.is_channel_chat = lambda meta=None: False
-
-    utils_pkg = types.ModuleType("open_webui.utils")
-    utils_pkg.__path__ = []  # type: ignore[attr-defined]
-    auth_stub = types.ModuleType("open_webui.utils.auth")
+    es_pkg = types.ModuleType("echo_server")
+    es_pkg.__path__ = []  # type: ignore[attr-defined]
+    auth_stub = types.ModuleType("echo_server.auth")
     auth_stub.get_verified_user = _default_user
+    echo_pkg = types.ModuleType("echo_server.echo")
+    echo_pkg.__path__ = []  # type: ignore[attr-defined]
+    http_utils_stub = types.ModuleType("echo_server.echo.http_utils")
+    http_utils_stub.resolve_authorized_chat_owner = _resolve_authorized_chat_owner
+    http_utils_stub.resolve_api_lang = lambda request=None, user=None: "fr"
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
+    runtime_stub.ensure_echo_sys_path = lambda: None
+    storage_stub = types.ModuleType("echo_server.echo.storage")
+    storage_stub.EchoStorageProvider = storage_mod.EchoStorageProvider
 
     return load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "codex.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "codex.py",
         {
-            "open_webui": owui_pkg,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.http_utils": http_utils_stub,
-            "open_webui.echo.runtime": runtime_stub,
-            "open_webui.echo.storage": storage_stub,
-            "open_webui.models": models_pkg,
-            "open_webui.models.chats": chats_stub,
-            "open_webui.utils": utils_pkg,
-            "open_webui.utils.auth": auth_stub,
+            "echo_server": es_pkg,
+            "echo_server.auth": auth_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.http_utils": http_utils_stub,
+            "echo_server.echo.runtime": runtime_stub,
+            "echo_server.echo.storage": storage_stub,
         },
     )
 

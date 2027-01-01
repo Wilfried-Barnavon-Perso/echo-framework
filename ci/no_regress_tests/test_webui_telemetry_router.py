@@ -25,7 +25,7 @@ import importlib
 ROOT = Path(__file__).resolve().parents[2]
 LIBS_DIR = ROOT / "14-owui-libs"
 ROUTER_PATH = (
-    ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "telemetry.py"
+    ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "telemetry.py"
 )
 ADMIN_DIR = ROOT / "20-docker-admin-manager"
 
@@ -43,7 +43,7 @@ def tearDownModule() -> None:
     _ISOLATION_GUARD.restore()
 
 
-MAIN_PY_PATH = ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "main.py"
+MAIN_PY_PATH = ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo_mount.py"
 
 
 ADMIN_SETTINGS_PATH = (
@@ -562,21 +562,13 @@ class TestWebuiTelemetryRouter(unittest.TestCase):
     def test_05_static_webui_wiring(self) -> None:
         main_src = MAIN_PY_PATH.read_text(encoding="utf-8")
         self.assertIn("telemetry as echo_telemetry_router", main_src)
-        self.assertIn("prefix='/echo/v1/admin/telemetry'", main_src)
+        self.assertIn('"/echo/v1/admin/telemetry"', main_src)
 
-        dashboard_src = DASHBOARD_PATH.read_text(encoding="utf-8")
-        self.assertIn("EchoCortexAuditPanel", dashboard_src)
-        self.assertIn("analyticsView === 'cortex'", dashboard_src)
-
-        settings_src = ADMIN_SETTINGS_PATH.read_text(encoding="utf-8")
-        self.assertIn("import Analytics from './Analytics.svelte';", settings_src)
-        self.assertIn("<Analytics />", settings_src)
-        self.assertIn("<EchoCortexAuditPanel />", settings_src)
-        self.assertIn('href="/admin/settings/observability"', settings_src)
-        self.assertIn("'observability'", settings_src)
-
-        analytics_page_src = ADMIN_ANALYTICS_PAGE_PATH.read_text(encoding="utf-8")
-        self.assertIn("'/admin/settings/observability'", analytics_page_src)
+        admin_settings = (
+            ROOT / "16-docker-echo-webui" / "src" / "lib" / "components" / "admin" / "AdminSettings.svelte"
+        ).read_text(encoding="utf-8")
+        self.assertIn("EchoCortexAuditPanel", admin_settings)
+        self.assertIn("'observability'", admin_settings)
 
         route_paths = {route.path for route in self.mod.router.routes}
         self.assertEqual(

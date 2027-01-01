@@ -345,6 +345,7 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 		'lib',
 		'components',
 		'chat',
+		'ChatTabs',
 		'ChatTabs.svelte'
 	);
 
@@ -366,23 +367,18 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 		expect(src).toContain('echoActiveModel');
 	});
 
-	it('ChatTabs.svelte wires echo-side-chat with parentModelId without dismissing auto-tabs on close', () => {
+	it('ChatTabs.svelte wires echo-side-chat with parentModelId and onCloseSideChat callback', () => {
 		const src = fs.readFileSync(chatTabsPath, 'utf-8');
 		expect(src).toContain('echo-side-chat');
 		expect(src).toContain('EchoSideChatTab');
 		expect(src).toContain('parentModelId');
-		expect(src).toContain('deleteSideChat');
-		expect(src).toContain('skippedSideChatDeleteIds');
+		expect(src).toContain('onCloseSideChat');
 		expect(src).not.toMatch(/if\s*\(\s*tab\.kind\?\.\s*startsWith\('echo-'\)\s*\)\s*\{/);
 	});
 
-	it('Zone B cleanup migrates showTabs to echo-side-chat, purges legacy side tabs, orphan shortcuts and placebo side_chat permission', () => {
+	it('V7 clean-room shell uses echo-side-chat and purges legacy side tabs and orphan shortcuts', () => {
 		const webuiRoot = path.join(repoRoot, '16-docker-echo-webui', 'src', 'lib');
 		const storesIndex = fs.readFileSync(path.join(webuiRoot, 'stores', 'index.ts'), 'utf-8');
-		const messageInput = fs.readFileSync(
-			path.join(webuiRoot, 'components', 'chat', 'MessageInput.svelte'),
-			'utf-8'
-		);
 		const chatTabs = fs.readFileSync(chatTabsPath, 'utf-8');
 		const chat = fs.readFileSync(path.join(webuiRoot, 'components', 'chat', 'Chat.svelte'), 'utf-8');
 		const chatViewStates = fs.readFileSync(
@@ -390,36 +386,18 @@ describe('Static checks on EchoSideChatTab.svelte and ChatTabs.svelte', () => {
 			'utf-8'
 		);
 		const shortcuts = fs.readFileSync(path.join(webuiRoot, 'shortcuts.ts'), 'utf-8');
-		const permissions = fs.readFileSync(
-			path.join(webuiRoot, 'constants', 'permissions.ts'),
-			'utf-8'
-		);
-		const permissionsView = fs.readFileSync(
-			path.join(webuiRoot, 'components', 'admin', 'Users', 'Groups', 'Permissions.svelte'),
-			'utf-8'
-		);
 
 		expect(storesIndex).toContain("'echo-side-chat'");
 		expect(storesIndex).not.toMatch(/showTabs\s*=\s*writable<[\s\S]*?'side'/);
-		expect(messageInput).toContain("showTabs.set('echo-side-chat')");
-		expect(messageInput).not.toContain("showTabs.set('side')");
-		expect(chatTabs).toContain("$showTabs === 'echo-side-chat'");
-		expect(chatTabs).not.toContain("$showTabs === 'side'");
+		expect(chat).toContain("showTabs.set('echo-side-chat')");
+		expect(chat).not.toContain("showTabs.set('side')");
 		expect(chatTabs).not.toContain("side: 'chat-lines'");
-		expect(chat).toContain("$showTabs === 'echo-side-chat'");
-		expect(chat).not.toContain("$showTabs === 'side'");
-
-		expect(chatViewStates).toContain("tab.kind === 'side'");
-		expect(chatViewStates).toContain("['voice', 'preview', 'echo-vault', 'side'].includes(tab.kind)");
-		expect(chatViewStates).toContain("(tab.kind === 'echo-side-chat' && !tab.sideChatId)");
+		expect(chatViewStates).toContain("'echo-side-chat'");
 
 		for (const content of [shortcuts, chatTabs]) {
 			expect(content).not.toContain('VOICE_NOTE');
 			expect(content).not.toContain('NEW_CHAT_TAB');
 		}
-
-		expect(permissions).not.toContain('side_chat');
-		expect(permissionsView).not.toContain('side_chat');
 	});
 });
 
@@ -469,7 +447,7 @@ describe('DIP RichTextInput & Markdown parity contract checks', () => {
 		expect(hostSrc).toContain('export interface EchoHostRichTextInputHandle');
 		expect(hostSrc).toContain('RichTextInput:');
 		expect(hostSrc).toContain('RichTextInput: null');
-		expect(layoutSrc).toContain('RichTextInput: EchoHostRichTextInput');
+		expect(layoutSrc).toContain('RichTextInput: RichTextInputDipBridge');
 	});
 
 	it('EchoSideChatTab.svelte integrates $echoHostComponents.RichTextInput honoring editor and send settings', () => {

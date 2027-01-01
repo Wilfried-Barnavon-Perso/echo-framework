@@ -1,153 +1,164 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { createEventDispatcher, getContext } from 'svelte';
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { toast } from 'svelte-sonner';
+	import {
+		createCalendar,
+		updateCalendar,
+		type CalendarModel
+	} from '$lib/apis/calendar';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import Modal from '$lib/components/common/Modal.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
+	const COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#06b6d4'];
 
-	import { createCalendar } from '$lib/apis/calendar';
+	let {
+		show = $bindable(false),
+		calendar = null,
+		onsave
+	}: {
+		show?: boolean;
+		calendar?: CalendarModel | null;
+		onsave?: (saved: CalendarModel) => void;
+	} = $props();
 
-	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher();
+	let name = $state('');
+	let color = $state(COLORS[0]);
+	let saving = $state(false);
+	let errorMsg = $state('');
 
-	export let show = false;
+	const getToken = () =>
+		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
 
-	let name = '';
-	let color = '#3b82f6';
-	let loading = false;
+	$effect(() => {
+		if (!show) return;
+		name = calendar?.name ?? '';
+		color = calendar?.color || COLORS[0];
+		errorMsg = '';
+	});
 
-	const PRESET_COLORS = [
-		'#3b82f6', // blue
-		'#ef4444', // red
-		'#22c55e', // green
-		'#f59e0b', // amber
-		'#8b5cf6', // violet
-		'#ec4899', // pink
-		'#06b6d4', // cyan
-		'#f97316' // orange
-	];
-
-	function reset() {
-		name = '';
-		color = '#3b82f6';
-		loading = false;
-	}
-
-	$: if (show) reset();
-
-	const submitHandler = async () => {
-		if (!name.trim()) {
-			toast.error($i18n.t('Name is required'));
+	const submit = async () => {
+		const trimmed = name.trim();
+		if (!trimmed) {
+			errorMsg = $i18n.t('echo.calendar.name_required', { defaultValue: 'Calendar name is required.' });
 			return;
 		}
-
-		loading = true;
+		saving = true;
+		errorMsg = '';
 		try {
-			const result = await createCalendar(localStorage.token, {
-				name: name.trim(),
-				color
-			});
-			if (result) {
-				toast.success($i18n.t('Calendar created'));
-				dispatch('created', result);
-				show = false;
-			}
+			const token = getToken();
+			const saved = calendar
+				? await updateCalendar(token, calendar.id, { name: trimmed, color })
+				: await createCalendar(token, { name: trimmed, color });
+			toast.success(
+				calendar
+					? $i18n.t('echo.calendar.updated', { defaultValue: 'Calendar updated.' })
+					: $i18n.t('echo.calendar.created', { defaultValue: 'Calendar created.' })
+			);
+			show = false;
+			onsave?.(saved);
 		} catch (err) {
-			toast.error(`${err}`);
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.common.error');
 		} finally {
-			loading = false;
+			saving = false;
 		}
 	};
 </script>
 
-<Modal ariaLabel={$i18n.t('New Calendar')} size="sm" bind:show>
-	<div>
-		<!-- Header -->
-		<div class="flex justify-between items-center dark:text-gray-100 px-4 pt-3 pb-1">
-			<h3 class="text-base font-normal">{$i18n.t('New Calendar')}</h3>
-			<button
-				class="self-center shrink-0 ml-2"
-				aria-label={$i18n.t('Close')}
-				on:click={() => (show = false)}
-			>
-				<XMark className="size-4" />
-			</button>
-		</div>
-
-		<!-- Form -->
-		<div class="px-4 pb-2 flex flex-col gap-3">
-			<!-- Name -->
-			<div>
-				<label for="calendar-name" class="block mb-1 text-xs text-gray-500">{$i18n.t('Name')}</label
+{#if show}
+	<div class="fixed inset-0 z-[160] flex items-center justify-center bg-black/50 p-4">
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-label={calendar
+				? $i18n.t('echo.calendar.edit_calendar', { defaultValue: 'Edit calendar' })
+				: $i18n.t('echo.calendar.new_calendar', { defaultValue: 'New calendar' })}
+			class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-4 shadow-xl dark:border-gray-800 dark:bg-gray-900"
+		>
+			<div class="mb-3 flex items-center justify-between">
+				<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+					{calendar
+						? $i18n.t('echo.calendar.edit_calendar', { defaultValue: 'Edit calendar' })
+						: $i18n.t('echo.calendar.new_calendar', { defaultValue: 'New calendar' })}
+				</h2>
+				<button
+					type="button"
+					aria-label={$i18n.t('echo.common.close')}
+					onclick={() => (show = false)}
+					class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
 				>
-				<input
-					id="calendar-name"
-					class="w-full text-sm bg-transparent outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-					type="text"
-					bind:value={name}
-					placeholder={$i18n.t('Calendar name')}
-					on:keydown={(e) => {
-						if (e.key === 'Enter') submitHandler();
-					}}
-				/>
+					<Icon name="x" className="size-4" />
+				</button>
 			</div>
 
-			<!-- Color -->
-			<div>
-				<div class="mb-1 text-xs text-gray-500">{$i18n.t('Color')}</div>
-				<div class="flex items-center gap-2 flex-wrap">
-					{#each PRESET_COLORS as c}
-						<button
-							class="size-6 rounded-full transition-all border-2 {color === c
-								? 'border-gray-800 dark:border-white scale-110'
-								: 'border-transparent hover:scale-110'}"
-							style="background-color: {c};"
-							on:click={() => (color = c)}
-							aria-label={c}
-						/>
-					{/each}
+			<form
+				class="flex flex-col gap-3"
+				onsubmit={(e) => {
+					e.preventDefault();
+					void submit();
+				}}
+			>
+				<label for="calendar-name" class="flex flex-col gap-1 text-xs">
+					<span class="font-medium text-gray-700 dark:text-gray-300">
+						{$i18n.t('echo.calendar.name_label', { defaultValue: 'Name' })}
+					</span>
+					<input
+						id="calendar-name"
+						name="calendar_name"
+						type="text"
+						bind:value={name}
+						required
+						class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950"
+					/>
+				</label>
 
-					<label
-						class="size-6 rounded-full overflow-hidden cursor-pointer border-2 transition-all {!PRESET_COLORS.includes(
-							color
-						)
-							? 'border-gray-800 dark:border-white scale-110'
-							: 'border-transparent hover:scale-110'}"
-						style="background-color: {color};"
-						title={$i18n.t('Custom color')}
-					>
+				<div class="flex flex-col gap-1 text-xs">
+					<span class="font-medium text-gray-700 dark:text-gray-300">
+						{$i18n.t('echo.calendar.color_label', { defaultValue: 'Color' })}
+					</span>
+					<div class="flex items-center gap-2">
+						{#each COLORS as swatch (swatch)}
+							<button
+								type="button"
+								aria-label={swatch}
+								onclick={() => (color = swatch)}
+								style="background-color: {swatch};"
+								class="size-6 rounded-full ring-offset-2 transition {color === swatch ? 'ring-2 ring-gray-900 dark:ring-white' : ''}"
+							></button>
+						{/each}
 						<input
+							id="calendar-color"
+							name="calendar_color"
 							type="color"
 							bind:value={color}
-							aria-label={$i18n.t('Custom color')}
-							class="opacity-0 w-0 h-0 absolute"
+							class="h-6 w-8 cursor-pointer rounded border border-gray-200 bg-transparent dark:border-gray-700"
 						/>
-					</label>
+					</div>
 				</div>
-			</div>
-		</div>
 
-		<!-- Bottom toolbar -->
-		<div class="flex items-center justify-end px-4 pb-3.5 pt-2 gap-2">
-			<button
-				class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 disabled:opacity-60 dark:text-gray-400 dark:hover:bg-gray-850 dark:hover:text-white"
-				type="button"
-				on:click={() => (show = false)}
-			>
-				{$i18n.t('Cancel')}
-			</button>
-			<button
-				class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white disabled:cursor-not-allowed"
-				on:click={submitHandler}
-				type="button"
-				disabled={loading}
-			>
-				{$i18n.t('Create')}
-				{#if loading}
-					<span class="shrink-0"><Spinner className="size-3" /></span>
+				{#if errorMsg}
+					<p class="text-xs text-red-600 dark:text-red-400">{errorMsg}</p>
 				{/if}
-			</button>
+
+				<div class="flex justify-end gap-2 pt-1">
+					<button
+						type="button"
+						onclick={() => (show = false)}
+						class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+					>
+						{$i18n.t('echo.common.cancel')}
+					</button>
+					<button
+						type="submit"
+						disabled={saving}
+						class="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900"
+					>
+						{$i18n.t('echo.common.save')}
+					</button>
+				</div>
+			</form>
 		</div>
 	</div>
-</Modal>
+{/if}

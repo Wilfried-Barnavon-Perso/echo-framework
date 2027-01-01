@@ -1,192 +1,98 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import SlashCommands from './Commands/SlashCommands.svelte';
-	import Knowledge from './Commands/Knowledge.svelte';
-	import Emojis from './Commands/Emojis.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
+	import SlashCommands, { type SlashOption } from './SlashCommands.svelte';
 
-	export let char = '';
-	export let query = '';
-	export let command: (payload: {
-		id: string;
-		label: string;
-		content?: string;
-		type?: string;
-	}) => void;
+	let {
+		query = '',
+		canTemporary = false,
+		temporaryEnabled = false,
+		canFork = false,
+		forkDisabled = false,
+		canCompact = false,
+		compactDisabled = false,
+		canSideChat = false,
+		onCommand,
+		onTemporary,
+		onFork,
+		onCompact,
+		onSideChat,
+		onSettings
+	}: {
+		query?: string;
+		canTemporary?: boolean;
+		temporaryEnabled?: boolean;
+		canFork?: boolean;
+		forkDisabled?: boolean;
+		canCompact?: boolean;
+		compactDisabled?: boolean;
+		canSideChat?: boolean;
+		onCommand?: (payload: { id: string; label: string; type: 'echo_command' }) => void;
+		onTemporary?: () => void;
+		onFork?: () => void;
+		onCompact?: () => void;
+		onSideChat?: () => void;
+		onSettings?: () => void;
+	} = $props();
 
-	export let onUpload: (e: any) => void = () => {};
-	export let onComments: () => void = () => {};
-	export let onSideChat: () => void = () => {};
-	export let onFork: () => void = () => {};
-	export let onSettings: () => void = () => {};
-	export let onTemporary: () => void = () => {};
-	export let insertTextHandler: (text: string) => void = () => {};
-	export let canComments: boolean | (() => boolean) = false;
-	export let canSideChat: boolean | (() => boolean) = false;
-	export let canFork: boolean | (() => boolean) = false;
-	export let forkDisabled: boolean | (() => boolean) = false;
-	export let canCompact: boolean | (() => boolean) = false;
-	export let compactDisabled: boolean | (() => boolean) = false;
-	export let canTemporary: boolean | (() => boolean) = false;
-	export let temporaryEnabled: boolean | (() => boolean) = false;
-	export let hasChatContent = false;
-	export let fileUploadEnabled: boolean | (() => boolean) = true;
+	let slashRef = $state<ReturnType<typeof SlashCommands> | null>(null);
+	let filteredItems = $state<SlashOption[]>([]);
 
-	$: commentsAvailable = typeof canComments === 'function' ? canComments() : canComments;
-	$: sideChatAvailable = typeof canSideChat === 'function' ? canSideChat() : canSideChat;
-	$: forkAvailable = typeof canFork === 'function' ? canFork() : canFork;
-	$: isForkDisabled = typeof forkDisabled === 'function' ? forkDisabled() : forkDisabled;
-	$: compactAvailable = typeof canCompact === 'function' ? canCompact() : canCompact;
-	$: isCompactDisabled = typeof compactDisabled === 'function' ? compactDisabled() : compactDisabled;
-	$: temporaryAvailable = typeof canTemporary === 'function' ? canTemporary() : canTemporary;
-	$: isTemporaryEnabled =
-		typeof temporaryEnabled === 'function' ? temporaryEnabled() : temporaryEnabled;
-	$: isFileUploadEnabled =
-		typeof fileUploadEnabled === 'function' ? fileUploadEnabled() : fileUploadEnabled;
+	function handleSelect(option: SlashOption) {
+		if (option.type === 'echo_command' && option.data) {
+			const cleanLabel = String(option.data.slash || option.data.id).replace(/^\//, '');
+			onCommand?.({
+				id: `CMD:${option.data.id}|${cleanLabel}`,
+				label: cleanLabel,
+				type: 'echo_command'
+			});
+			return;
+		}
+		if (option.id === 'temporary') onTemporary?.();
+		else if (option.id === 'fork') onFork?.();
+		else if (option.id === 'compact') onCompact?.();
+		else if (option.id === 'side') onSideChat?.();
+		else if (option.id === 'settings') onSettings?.();
+	}
 
-	let suggestionElement: any = null;
-	let filteredItems: any[] = [];
-
-	const onKeyDown = (event: KeyboardEvent) => {
+	export function handleKeydown(event: KeyboardEvent): boolean {
 		if (!['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(event.key)) return false;
-		if ((filteredItems ?? []).length === 0) return false;
-
+		if (filteredItems.length === 0) return false;
 		if (event.key === 'ArrowUp') {
-			suggestionElement?.selectUp();
-			const item = document.querySelector(`[data-selected="true"]`);
-			item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+			event.preventDefault();
+			slashRef?.selectUp();
 			return true;
 		}
 		if (event.key === 'ArrowDown') {
-			suggestionElement?.selectDown();
-			const item = document.querySelector(`[data-selected="true"]`);
-			item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+			event.preventDefault();
+			slashRef?.selectDown();
 			return true;
 		}
 		if (event.key === 'Enter' || event.key === 'Tab') {
-			suggestionElement?.select();
 			event.preventDefault();
+			slashRef?.select();
 			return true;
 		}
-		if (event.key === 'Escape') {
-			return true;
-		}
-		return false;
-	};
-
-	// This method will be called from the suggestion renderer
-	// @ts-ignore
-	export function _onKeyDown(event: KeyboardEvent) {
-		return onKeyDown(event);
+		return event.key === 'Escape';
 	}
 </script>
 
 <div
-	class={(filteredItems ?? []).length > 0 ? '' : 'hidden'}
-	id={(filteredItems ?? []).length > 0 ? 'suggestions-container' : undefined}
+	id={filteredItems.length > 0 ? 'suggestions-container' : undefined}
+	class="max-h-60 w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-900 {filteredItems.length > 0
+		? ''
+		: 'hidden'}"
 >
-	<DropdownMenu className="w-72 max-w-[calc(100vw-1rem)] overflow-x-hidden font-sans text-xs">
-		<div class="max-h-60 overflow-y-auto overflow-x-hidden scrollbar-thin">
-			{#if char === '/'}
-				<SlashCommands
-					bind:this={suggestionElement}
-					{query}
-					bind:filteredItems
-					canComments={commentsAvailable}
-					canSideChat={sideChatAvailable}
-					canFork={forkAvailable}
-					forkDisabled={isForkDisabled}
-					canCompact={compactAvailable}
-					compactDisabled={isCompactDisabled}
-					canTemporary={temporaryAvailable}
-					temporaryEnabled={isTemporaryEnabled}
-					{hasChatContent}
-					onSelect={(e) => {
-						const { type, data } = e;
-
-						if (type === 'echo_command') {
-							const cleanLabel = String(data.slash || data.id).replace(/^\//, '');
-							command({
-								id: `CMD:${data.id}|${cleanLabel}`,
-								label: cleanLabel,
-								type: 'echo_command'
-							});
-							return;
-						}
-
-						if (type === 'prompt') {
-							command({
-								id: data.command,
-								label: data.command,
-								content: data.content,
-								type: 'prompt'
-							});
-						} else if (type === 'command' && data.id === 'comments') {
-							command({ id: data.id, label: data.id });
-							onComments();
-						} else if (type === 'command' && data.id === 'side') {
-							command({ id: data.id, label: data.id });
-							onSideChat();
-						} else if (type === 'command' && data.id === 'fork') {
-							command({ id: data.id, label: data.id });
-							onFork();
-						} else if (type === 'command' && data.id === 'compact') {
-							command({
-								id: 'CMD:compact|compact',
-								label: 'compact',
-								type: 'echo_command'
-							});
-						} else if (type === 'command' && data.id === 'settings') {
-							command({ id: data.id, label: data.id });
-							onSettings();
-						} else if (type === 'command' && data.id === 'temporary') {
-							command({ id: data.id, label: data.id });
-							onTemporary();
-						}
-					}}
-				/>
-			{:else if char === '#'}
-				<Knowledge
-					bind:this={suggestionElement}
-					{query}
-					fileUploadEnabled={isFileUploadEnabled}
-					bind:filteredItems
-					onSelect={(e) => {
-						const { type, data } = e;
-
-						if (type === 'knowledge') {
-							insertTextHandler('');
-
-							onUpload({
-								type: 'file',
-								data: data
-							});
-						} else if (type === 'web') {
-							insertTextHandler('');
-
-							onUpload({
-								type: 'web',
-								data: data
-							});
-						}
-					}}
-				/>
-			{:else if char === ':'}
-				<Emojis
-					bind:this={suggestionElement}
-					{query}
-					bind:filteredItems
-					onSelect={(e) => {
-						const { type, data } = e;
-
-						if (type === 'emoji') {
-							command({
-								id: data.name,
-								label: data.shortCodes[0]
-							});
-						}
-					}}
-				/>
-			{/if}
-		</div>
-	</DropdownMenu>
+	<SlashCommands
+		bind:this={slashRef}
+		{query}
+		bind:filteredItems
+		{canTemporary}
+		{temporaryEnabled}
+		{canFork}
+		{forkDisabled}
+		{canCompact}
+		{compactDisabled}
+		{canSideChat}
+		onSelect={handleSelect}
+	/>
 </div>

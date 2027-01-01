@@ -28,7 +28,7 @@ LIBS_DIR = REPO_ROOT / "14-owui-libs"
 FILTERS_DIR = REPO_ROOT / "11-owui-filters"
 TOOLS_DIR = REPO_ROOT / "12-owui-tools"
 ROUTERS_DIR = (
-    REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui"
+    REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server"
     / "echo" / "routers"
 )
 BROWSER_DIR = REPO_ROOT / "22-docker-browser-worker"
@@ -69,48 +69,20 @@ def _load_module(mod_name: str, file_path: Path) -> Any:
 
 
 def _make_fake_open_webui() -> dict[str, types.ModuleType]:
-    mod_root = types.ModuleType("open_webui")
-    mod_root.__path__ = []
-    mod_models = types.ModuleType("open_webui.models")
-    mod_models.__path__ = []
-    mod_chats = types.ModuleType("open_webui.models.chats")
-
-    class _DummyChats:
-        @staticmethod
-        async def get_chat_by_id_and_user_id(*args: Any, **kwargs: Any) -> Any:
-            return None
-
-        @staticmethod
-        async def get_chat_list_by_user_id_and_tag_name(
-            *args: Any, **kwargs: Any
-        ) -> list[Any]:
-            return []
-
-    mod_chats.Chats = _DummyChats
-    mod_tags = types.ModuleType("open_webui.models.tags")
-    mod_tags.Tags = object
-    mod_utils = types.ModuleType("open_webui.utils")
-    mod_utils.__path__ = []
-    mod_channels = types.ModuleType("open_webui.utils.channels")
-    mod_channels.extract_mentions = lambda content: []
-    mod_channels.replace_mentions = lambda content: content
-    mod_auth = types.ModuleType("open_webui.utils.auth")
+    mod_es = types.ModuleType("echo_server")
+    mod_es.__path__ = []  # type: ignore[attr-defined]
+    mod_auth = types.ModuleType("echo_server.auth")
     mod_auth.get_verified_user = lambda: None
-    mod_echo = types.ModuleType("open_webui.echo")
-    mod_echo.__path__ = []
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
+    mod_echo = types.ModuleType("echo_server.echo")
+    mod_echo.__path__ = []  # type: ignore[attr-defined]
+    mod_runtime = types.ModuleType("echo_server.echo.runtime")
     mod_runtime.ensure_echo_sys_path = lambda: None
 
     return {
-        "open_webui": mod_root,
-        "open_webui.models": mod_models,
-        "open_webui.models.chats": mod_chats,
-        "open_webui.models.tags": mod_tags,
-        "open_webui.utils": mod_utils,
-        "open_webui.utils.channels": mod_channels,
-        "open_webui.utils.auth": mod_auth,
-        "open_webui.echo": mod_echo,
-        "open_webui.echo.runtime": mod_runtime,
+        "echo_server": mod_es,
+        "echo_server.auth": mod_auth,
+        "echo_server.echo": mod_echo,
+        "echo_server.echo.runtime": mod_runtime,
     }
 
 

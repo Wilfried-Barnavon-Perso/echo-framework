@@ -1,69 +1,75 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
+import type { MarkedExtension, TokenizerThis, Tokens } from 'marked';
+
+export interface CitationToken extends Tokens.Generic {
+	type: 'citation';
+	raw: string;
+	ids: number[];
+	citationIdentifiers: string[];
+}
+
+const SINGLE_CITATION_GROUP_RE = /\[(?!\^)([0-9]+(?:#[a-zA-Z0-9_.:-]+)?(?:\s*,\s*[0-9]+(?:#[a-zA-Z0-9_.:-]+)?)*)\]/g;
+const ADJACENT_CITATIONS_RE =
+	/^(?:\[(?!\^)([0-9]+(?:#[a-zA-Z0-9_.:-]+)?(?:\s*,\s*[0-9]+(?:#[a-zA-Z0-9_.:-]+)?)*)\])+/;
+
+function extractCitationRefs(raw: string): { ids: number[]; citationIdentifiers: string[] } {
+	const ids: number[] = [];
+	const citationIdentifiers: string[] = [];
+	SINGLE_CITATION_GROUP_RE.lastIndex = 0;
+
+	let groupMatch: RegExpExecArray | null;
+	while ((groupMatch = SINGLE_CITATION_GROUP_RE.exec(raw)) !== null) {
+		const parts = groupMatch[1].split(',');
+		for (const part of parts) {
+			const clean = part.trim();
+			if (!clean) continue;
+			citationIdentifiers.push(clean);
+			const num = Number.parseInt(clean.split('#')[0], 10);
+			if (Number.isFinite(num) && !ids.includes(num)) {
+				ids.push(num);
+			}
+		}
+	}
+	return { ids, citationIdentifiers };
+}
+
 export function citationExtension() {
 	return {
 		name: 'citation',
 		level: 'inline' as const,
-
 		start(src: string) {
-			// Trigger on any [number] or [number#suffix]
-			// We check for a digit immediately after [ to avoid matching arbitrary links
-			return src.search(/\[\d/);
+			const idx = src.search(/\[(?!\^)[0-9]/);
+			return idx >= 0 ? idx : undefined;
 		},
+		tokenizer(this: TokenizerThis, src: string): CitationToken | undefined {
+			if (src.startsWith('[^')) return undefined;
+			const match = ADJACENT_CITATIONS_RE.exec(src);
+			if (!match) return undefined;
 
-		tokenizer(src: string) {
-			// Avoid matching footnotes
-			if (/^\[\^/.test(src)) return;
+			// Ne pas capturer un lien Markdown [1](https://...)
+			if (src.charAt(match[0].length) === '(') return undefined;
 
-			// Match ONE OR MORE adjacent [1], [1,2], or [1#foo] blocks
-			// Example matched: "[1][2,3][4#bar]"
-			// We allow: digits, commas, spaces, and # followed by non-control chars (excluding ] and ,)
-			const rule = /^(\[(?:\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*)\])+/;
-			const match = rule.exec(src);
-			if (!match) return;
-
-			const raw = match[0];
-
-			// Extract ALL bracket groups inside the big match
-			const groupRegex = /\[([^\]]+)\]/g;
-			const ids: number[] = [];
-			const citationIdentifiers: string[] = [];
-			let m: RegExpExecArray | null;
-
-			while ((m = groupRegex.exec(raw))) {
-				// m[1] is the content inside brackets, e.g. "1, 2#foo"
-				const parts = m[1].split(',').map((p) => p.trim());
-
-				parts.forEach((part) => {
-					// Check if it starts with digit
-					const match = /^(\d+)(?:#(.+))?$/.exec(part);
-					if (match) {
-						const index = parseInt(match[1], 10);
-						if (!isNaN(index)) {
-							ids.push(index);
-							// Store the full identifier ("1#foo" or "1")
-							citationIdentifiers.push(part);
-						}
-					}
-				});
-			}
-
-			if (ids.length === 0) return;
+			const { ids, citationIdentifiers } = extractCitationRefs(match[0]);
+			if (ids.length === 0) return undefined;
 
 			return {
 				type: 'citation',
-				raw,
-				ids, // merged list of integers for legacy title lookup
-				citationIdentifiers // merged list of full identifiers for granular targeting
+				raw: match[0],
+				ids,
+				citationIdentifiers
 			};
 		},
-
-		renderer(token: any) {
-			// fallback text
-			return token.raw;
+		renderer(token: Tokens.Generic) {
+			const cit = token as CitationToken;
+			return cit.citationIdentifiers.map((id) => `[${id}]`).join('');
 		}
 	};
 }
 
-export default function () {
+export function createCitationExtension(): MarkedExtension {
 	return {
 		extensions: [citationExtension()]
 	};

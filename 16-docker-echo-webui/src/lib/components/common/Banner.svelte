@@ -1,155 +1,52 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
 	import type { Banner } from '$lib/types';
-	import { resolveLocalizedString } from '$lib/utils/localizedContent';
-	import { onMount, createEventDispatcher, getContext } from 'svelte';
-	import { fade } from 'svelte/transition';
-	import DOMPurify from 'dompurify';
-	import { marked } from 'marked';
-	import { WEBUI_BASE_URL } from '$lib/constants';
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 
-	const dispatch = createEventDispatcher();
-	const i18n = getContext('i18n');
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	export let banner: Banner = {
-		id: '',
-		type: 'info',
-		title: '',
-		content: '',
-		url: '',
-		dismissible: true,
-		timestamp: Math.floor(Date.now() / 1000)
-	};
-	export let className = 'mx-2 px-2 rounded-lg';
-
-	export let dismissed = false;
-
-	let mounted = false;
-
-	const classNames: Record<string, string> = {
-		info: 'bg-blue-500/20 text-blue-700 dark:text-blue-200 ',
-		success: 'bg-green-500/20 text-green-700 dark:text-green-200',
-		warning: 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-200',
-		error: 'bg-red-500/20 text-red-700 dark:text-red-200'
+	const TYPE_CLASSES: Record<string, string> = {
+		warning: 'bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800',
+		error: 'bg-red-50 text-red-900 border-red-200 dark:bg-red-950/60 dark:text-red-200 dark:border-red-800',
+		success: 'bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800',
+		info: 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800'
 	};
 
-	const dismiss = (id) => {
-		dismissed = true;
-		dispatch('dismiss', id);
-	};
+	let {
+		banner,
+		onDismiss
+	}: {
+		banner: Banner;
+		onDismiss?: (id: string) => void;
+	} = $props();
 
-	onMount(() => {
-		mounted = true;
-
-		console.log('Banner mounted:', banner);
-	});
+	let dismissed = $state(false);
+	const toneClass = $derived(TYPE_CLASSES[banner.type] ?? TYPE_CLASSES.info);
 </script>
 
 {#if !dismissed}
-	{#if mounted}
-		<div
-			class="{className} no-drag-region top-0 left-0 right-0 py-1 flex justify-center items-center relative border border-transparent text-gray-800 dark:text-gary-100 bg-transparent backdrop-blur-xl z-30"
-			transition:fade={{ delay: 100, duration: 300 }}
-		>
-			<div class=" flex flex-col md:flex-row md:items-center flex-1 text-sm w-fit gap-1.5">
-				<div class="flex justify-between self-start">
-					<div
-						class=" text-xs font-normal {classNames[banner.type] ??
-							classNames['info']}  w-fit px-2 rounded-sm uppercase line-clamp-1 mr-0.5"
-					>
-						{#if banner.type.toLowerCase() === 'info'}
-							{$i18n.t('Info')}
-						{:else if banner.type.toLowerCase() === 'warning'}
-							{$i18n.t('Warning')}
-						{:else if banner.type.toLowerCase() === 'error'}
-							{$i18n.t('Error')}
-						{:else if banner.type.toLowerCase() === 'success'}
-							{$i18n.t('Success')}
-						{:else}
-							{banner.type}
-						{/if}
-					</div>
-
-					{#if banner.url}
-						<div class="flex md:hidden group w-fit md:items-center">
-							<a
-								class="text-gray-700 dark:text-white text-xs font-normal underline"
-								href="{WEBUI_BASE_URL}/assets/files/whitepaper.pdf"
-								target="_blank"
-							>
-								{$i18n.t('Learn More')}
-							</a>
-
-							<div
-								class=" ml-1 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-white"
-							>
-								<svg
-									aria-hidden="true"
-									xmlns="http://www.w3.org/2000/svg"
-									viewBox="0 0 16 16"
-									fill="currentColor"
-									class="w-4 h-4"
-								>
-									<path
-										fill-rule="evenodd"
-										d="M4.22 11.78a.75.75 0 0 1 0-1.06L9.44 5.5H5.75a.75.75 0 0 1 0-1.5h5.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0V6.56l-5.22 5.22a.75.75 0 0 1-1.06 0Z"
-										clip-rule="evenodd"
-									/>
-								</svg>
-							</div>
-						</div>
-					{/if}
-				</div>
-				<div class="flex-1 text-xs text-gray-700 dark:text-white max-h-60 overflow-y-auto">
-					{@html DOMPurify.sanitize(
-						marked.parse(
-							resolveLocalizedString(
-								banner?.content,
-								banner?.i18n,
-								$i18n.language,
-								'content'
-							).replace(/\n/g, '<br>')
-						)
-					)}
-				</div>
-			</div>
-
-			{#if banner.url}
-				<div class="hidden md:flex group w-fit md:items-center">
-					<a
-						class="text-gray-700 dark:text-white text-xs font-normal underline"
-						href="/"
-						target="_blank"
-					>
-						{$i18n.t('Learn More')}
-					</a>
-
-					<div class=" ml-1 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-white">
-						<svg
-							aria-hidden="true"
-							xmlns="http://www.w3.org/2000/svg"
-							viewBox="0 0 16 16"
-							fill="currentColor"
-							class="size-4"
-						>
-							<path
-								fill-rule="evenodd"
-								d="M4.22 11.78a.75.75 0 0 1 0-1.06L9.44 5.5H5.75a.75.75 0 0 1 0-1.5h5.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0V6.56l-5.22 5.22a.75.75 0 0 1-1.06 0Z"
-								clip-rule="evenodd"
-							/>
-						</svg>
-					</div>
-				</div>
-			{/if}
-			<div class="flex self-start">
-				<button
-					aria-label={$i18n.t('Close Banner')}
-					on:click={() => {
-						dismiss(banner.id);
-					}}
-					class="  -mt-1 -mb-2 -translate-y-[1px] ml-1.5 mr-1 text-gray-400 dark:hover:text-white"
-					>&times;</button
-				>
-			</div>
+	<div
+		class="flex items-center justify-between gap-3 border-b px-4 py-2 text-xs {toneClass}"
+		role="status"
+	>
+		<div class="min-w-0 flex-1">
+			{#if banner.title}<strong class="mr-1.5 font-semibold">{banner.title}</strong>{/if}
+			<span>{banner.content}</span>
 		</div>
-	{/if}
+		{#if banner.dismissible !== false}
+			<button
+				type="button"
+				class="rounded px-1.5 py-0.5 font-medium opacity-75 hover:opacity-100"
+				aria-label={$i18n.t('echo.shell.common.dismiss')}
+				onclick={() => {
+					dismissed = true;
+					onDismiss?.(banner.id);
+				}}
+			>
+				×
+			</button>
+		{/if}
+	</div>
 {/if}

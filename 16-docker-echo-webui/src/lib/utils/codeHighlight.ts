@@ -1,202 +1,173 @@
-/**
- * Map file extensions to Shiki language identifiers.
- * Only extensions whose Shiki lang id differs from the extension itself need explicit entries.
- */
-const EXT_OVERRIDE: Record<string, string> = {
-	py: 'python',
-	js: 'javascript',
-	mjs: 'javascript',
-	cjs: 'javascript',
-	ts: 'typescript',
-	mts: 'typescript',
-	cts: 'typescript',
-	jsx: 'jsx',
-	tsx: 'tsx',
-	rb: 'ruby',
-	rs: 'rust',
-	kt: 'kotlin',
-	cs: 'csharp',
-	fs: 'fsharp',
-	sh: 'bash',
-	bash: 'bash',
-	zsh: 'bash',
-	yml: 'yaml',
-	md: 'markdown',
-	mdx: 'mdx',
-	dockerfile: 'dockerfile',
-	makefile: 'makefile',
-	svg: 'xml',
-	tf: 'terraform',
-	hcl: 'hcl',
-	ex: 'elixir',
-	exs: 'elixir',
-	erl: 'erlang',
-	hs: 'haskell',
-	ml: 'ocaml',
-	mli: 'ocaml',
-	pl: 'perl',
-	pm: 'perl',
-	r: 'r',
-	m: 'objective-c',
-	mm: 'objective-cpp',
-	h: 'c',
-	hpp: 'cpp',
-	cc: 'cpp',
-	cxx: 'cpp',
-	proto: 'proto',
-	nim: 'nim',
-	zig: 'zig',
-	v: 'v',
-	svelte: 'svelte',
-	vue: 'vue',
-	astro: 'astro',
-	prisma: 'prisma',
-	graphql: 'graphql',
-	gql: 'graphql',
-	jsonc: 'jsonc',
-	jsonl: 'jsonl'
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
+export const CODEX_LANG_DEFAULT_FILE: Readonly<Record<string, string>> = {
+	html: 'index.html',
+	htm: 'index.html',
+	css: 'style.css',
+	scss: 'style.scss',
+	sass: 'style.sass',
+	less: 'style.less',
+	javascript: 'script.js',
+	js: 'script.js',
+	mjs: 'script.mjs',
+	jsx: 'Component.jsx',
+	typescript: 'script.ts',
+	ts: 'script.ts',
+	tsx: 'Component.tsx',
+	svelte: 'Component.svelte',
+	vue: 'Component.vue',
+	python: 'main.py',
+	py: 'main.py',
+	json: 'data.json',
+	yaml: 'config.yaml',
+	yml: 'config.yaml',
+	toml: 'config.toml',
+	xml: 'data.xml',
+	svg: 'image.svg',
+	markdown: 'README.md',
+	md: 'README.md',
+	sql: 'query.sql',
+	bash: 'script.sh',
+	sh: 'script.sh',
+	shell: 'script.sh',
+	powershell: 'script.ps1',
+	ps1: 'script.ps1',
+	rust: 'main.rs',
+	rs: 'main.rs',
+	go: 'main.go',
+	java: 'Main.java',
+	c: 'main.c',
+	cpp: 'main.cpp',
+	csharp: 'Program.cs',
+	cs: 'Program.cs',
+	php: 'index.php',
+	ruby: 'main.rb',
+	rb: 'main.rb',
+	dockerfile: 'Dockerfile',
+	csv: 'data.csv',
+	txt: 'note.txt'
 };
 
-// Keep extension IDs local to avoid loading Shiki's full language bundle just to recognize files.
-const KNOWN_LANG_IDS = new Set([
-	'ada',
-	'awk',
-	'bat',
-	'c',
-	'cmake',
-	'clojure',
-	'cpp',
-	'crystal',
-	'css',
-	'd',
-	'dart',
-	'diff',
-	'elixir',
-	'elm',
-	'erlang',
-	'fish',
-	'gleam',
-	'glsl',
-	'go',
-	'groovy',
-	'haml',
-	'haskell',
-	'hlsl',
-	'html',
-	'ini',
-	'java',
-	'javascript',
-	'json',
-	'json5',
-	'jsonc',
-	'jsx',
-	'julia',
-	'kotlin',
-	'latex',
-	'less',
-	'lisp',
-	'log',
-	'lua',
-	'make',
-	'markdown',
-	'matlab',
-	'mdx',
-	'mojo',
-	'nim',
-	'nix',
-	'nushell',
-	'ocaml',
-	'pascal',
-	'perl',
-	'php',
-	'postcss',
-	'powershell',
-	'prisma',
-	'prolog',
-	'proto',
-	'pug',
-	'python',
-	'r',
-	'ruby',
-	'rust',
-	'sass',
-	'scala',
-	'scheme',
-	'scss',
-	'solidity',
-	'sql',
-	'svelte',
-	'swift',
-	'tcl',
-	'terraform',
-	'tex',
-	'toml',
-	'tsx',
-	'typescript',
-	'typst',
-	'v',
-	'vb',
-	'verilog',
-	'vhdl',
-	'vue',
-	'wasm',
-	'wgsl',
-	'xml',
-	'yaml',
-	'zig'
-]);
+const LANG_ALIASES: Readonly<Record<string, string>> = {
+	js: 'javascript',
+	ts: 'typescript',
+	py: 'python',
+	rb: 'ruby',
+	rs: 'rust',
+	sh: 'bash',
+	shell: 'bash',
+	yml: 'yaml',
+	md: 'markdown',
+	cs: 'csharp',
+	htm: 'html',
+	ps1: 'powershell',
+	plaintext: 'text',
+	txt: 'text'
+};
 
-/**
- * Resolve a file extension to a Shiki language id, or null if not supported.
- */
-export function extToLang(ext: string): string | null {
-	const lower = ext.toLowerCase();
-	// explicit override first
-	if (EXT_OVERRIDE[lower]) return EXT_OVERRIDE[lower];
-	// if the extension itself is a known language id (e.g. 'go', 'rust', 'sql', 'toml', ...)
-	if (KNOWN_LANG_IDS.has(lower)) return lower;
-	return null;
+const FIRST_LINE_PATH_RE =
+	/^\s*(?:\/\/|#|<!--|\/\*|;|--)\s*(?:file|path|filename)\s*[:=]\s*([^\s*<>]+?)(?:\s*\*\/|\s*-->)?\s*$/i;
+const SIMPLE_COMMENT_PATH_RE =
+	/^\s*(?:\/\/|#|<!--|\/\*|--)\s*([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,10})(?:\s*\*\/|\s*-->)?\s*$/;
+
+function escapeHtml(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
 
-/** Resolve filenames as well as extensions (Dockerfile and Makefile have no extension). */
-export function languageForFilePath(path: string | null): string | null {
-	if (!path) return null;
-	const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? '';
-	if (/^(dockerfile|containerfile)(\.|$)/.test(name)) return 'dockerfile';
-	if (/^(makefile|gnumakefile)(\.|$)/.test(name)) return 'makefile';
-	return extToLang(name.split('.').pop() ?? '');
+export function normalizeCodeLang(lang?: string): string {
+	const clean = (lang || '').trim().toLowerCase().split(/\s+/)[0];
+	if (!clean) return 'text';
+	return LANG_ALIASES[clean] ?? clean;
 }
 
-/**
- * Returns true if the given file path has a code-file extension that Shiki can highlight.
- */
-export function isCodeFile(path: string | null): boolean {
-	return languageForFilePath(path) !== null;
+export function sanitizeCodexFilename(raw: string, fallback = 'snippet.txt'): string {
+	if (!raw || typeof raw !== 'string') return fallback;
+	const base = raw
+		.trim()
+		.replace(/\\/g, '/')
+		.split('/')
+		.pop() ?? '';
+	const cleaned = base
+		.replace(/[\u0000-\u001f\u007f]/g, '')
+		.replace(/[^a-zA-Z0-9._-]/g, '_')
+		.replace(/\.{2,}/g, '.')
+		.replace(/^[._-]+/, '')
+		.slice(0, 120);
+	return cleaned || fallback;
 }
 
-/**
- * Highlight code using Shiki with dual light/dark themes via CSS variables.
- * Returns an HTML string. Throws on failure.
- *
- * Shiki is loaded on demand (dynamic import) to avoid pulling ~5-10MB of
- * JavaScript into the initial page bundle. Since this function is already
- * async, callers are completely unaffected by the change.
- */
-export async function highlightCode(code: string, filePath: string): Promise<string> {
-	return highlightCodeBlock(code, languageForFilePath(filePath) ?? 'text');
+export function resolveCodexFilePath(
+	lang?: string,
+	code = '',
+	meta?: { filename?: string; title?: string } | null
+): string {
+	const normLang = normalizeCodeLang(lang);
+	const rawLang = (lang || '').trim().toLowerCase().split(/\s+/)[0];
+	const fallbackFile =
+		CODEX_LANG_DEFAULT_FILE[rawLang] ??
+		CODEX_LANG_DEFAULT_FILE[normLang] ??
+		(rawLang && /^[a-z0-9]{1,12}$/.test(rawLang) ? `snippet.${rawLang}` : 'snippet.txt');
+
+	// Priorité 1 : attribut filename ou title explicite
+	const explicit = meta?.filename || meta?.title;
+	if (explicit && explicit.trim()) {
+		return sanitizeCodexFilename(explicit, fallbackFile);
+	}
+
+	// Priorité 2 : commentaire de première ligne indiquant le chemin/fichier
+	const firstLine = code.split(/\r?\n/, 1)[0] ?? '';
+	const match = FIRST_LINE_PATH_RE.exec(firstLine) ?? SIMPLE_COMMENT_PATH_RE.exec(firstLine);
+	if (match?.[1]) {
+		return sanitizeCodexFilename(match[1], fallbackFile);
+	}
+
+	// Priorité 3 : table de fichiers par défaut ou snippet.<lang>
+	return fallbackFile;
 }
 
-/** Highlight a Markdown fence, falling back to plain text for unknown language tags. */
-export async function highlightCodeBlock(code: string, language: string): Promise<string> {
-	const { codeToHtml, bundledLanguages } = await import('shiki');
-	const name = language.trim().toLowerCase();
-	const lang = Object.hasOwn(bundledLanguages, name) ? name : 'text';
-	return await codeToHtml(code, {
-		lang,
-		themes: {
-			light: 'github-light',
-			dark: 'github-dark'
-		},
-		defaultColor: 'light'
-	});
+export interface HighlightOptions {
+	lang?: string;
+	theme?: 'light' | 'dark';
 }
+
+export async function highlightCodeBlock(
+	code: string,
+	options: HighlightOptions = {}
+): Promise<string> {
+	const normalized = normalizeCodeLang(options.lang);
+	const shikiTheme = options.theme === 'dark' ? 'github-dark' : 'github-light';
+	if (!code) return '';
+	if (normalized === 'text') {
+		return `<pre class="shiki"><code>${escapeHtml(code)}</code></pre>`;
+	}
+
+	try {
+		const { codeToHtml } = await import('shiki');
+		return await codeToHtml(code, {
+			lang: normalized,
+			theme: shikiTheme
+		});
+	} catch {
+		// Repli sur highlight.js si Shiki ne supporte pas ce langage ou échoue au chargement
+	}
+
+	try {
+		const hljsModule = await import('highlight.js');
+		const hljs = hljsModule.default;
+		const html = hljs.getLanguage(normalized)
+			? hljs.highlight(code, { language: normalized, ignoreIllegals: true }).value
+			: escapeHtml(code);
+		return `<pre class="hljs"><code>${html}</code></pre>`;
+	} catch {
+		return `<pre><code>${escapeHtml(code)}</code></pre>`;
+	}
+}
+
+export const highlightCode = highlightCodeBlock;

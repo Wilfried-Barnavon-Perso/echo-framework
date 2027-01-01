@@ -1,1569 +1,316 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { marked } from 'marked';
-	import DOMPurify from 'dompurify';
-	import { toast } from 'svelte-sonner';
-	import { copyToClipboard } from '$lib/utils';
-	import { equalEditorJSON } from '$lib/utils/editorJson';
-	import { showCallOverlay } from '$lib/stores';
-
-	marked.use({
-		breaks: true,
-		gfm: true,
-		renderer: {
-			list(body, ordered, start) {
-				const isTaskList = body.includes('data-checked=');
-
-				if (isTaskList) {
-					return `<ul data-type="taskList">${body}</ul>`;
-				}
-
-				const type = ordered ? 'ol' : 'ul';
-				const startatt = ordered && start !== 1 ? ` start="${start}"` : '';
-				return `<${type}${startatt}>${body}</${type}>`;
-			},
-
-			listitem(text, task, checked) {
-				if (task) {
-					const checkedAttr = checked ? 'true' : 'false';
-					return `<li data-type="taskItem" data-checked="${checkedAttr}">${text}</li>`;
-				}
-				return `<li>${text}</li>`;
-			}
-		}
-	});
-
-	import TurndownService from 'turndown';
-	import { gfm } from '@joplin/turndown-plugin-gfm';
-	const turndownService = new TurndownService({
-		codeBlockStyle: 'fenced',
-		headingStyle: 'atx'
-	});
-	turndownService.escape = (string) => string;
-
-	// Emit one newline per paragraph; global newline collapsing would damage code-block spacing.
-	turndownService.addRule('singleNewlineParagraphs', {
-		filter: 'p',
-		replacement: function (content) {
-			return '\n' + content + '\n';
-		}
-	});
-
-	// Use turndown-plugin-gfm for proper GFM table support
-	turndownService.use(gfm);
-
-	// Keep header text intact; the table rule will handle the scaffolding.
-	turndownService.addRule('tableHeaders', {
-		filter: 'th',
-		replacement: function (content, node) {
-			return content;
-		}
-	});
-
-	// Rebuild tables as Markdown; the columns still need to stay in their lanes.
-	turndownService.addRule('tables', {
-		filter: 'table',
-		replacement: function (content, node) {
-			// Extract rows
-			const rows = Array.from(node.rows);
-			if (rows.length === 0) return content;
-
-			let markdown = '\n';
-
-			rows.forEach((row, rowIndex) => {
-				const cells = Array.from(row.cells);
-				const cellContents = cells.map((cell) => {
-					// Get the text content and clean it up
-					let cellContent = turndownService.turndown(cell.innerHTML).trim();
-					// Trim edge newlines; a table cell does not need its own front lawn.
-					cellContent = cellContent.replace(/^\n+|\n+$/g, '');
-					cellContent = cellContent.replace(/\n/g, '<br>');
-					return cellContent;
-				});
-
-				// Add the row
-				markdown += '| ' + cellContents.join(' | ') + ' |\n';
-
-				// Give the first row its Markdown header underline. Tiny table bureaucracy.
-				if (rowIndex === 0) {
-					const separator = cells.map(() => '---').join(' | ');
-					markdown += '| ' + separator + ' |\n';
-				}
-			});
-
-			return markdown + '\n';
-		}
-	});
-
-	// Registered after use(gfm) to override its checkbox rule; taskListItems owns the marker.
-	turndownService.addRule('taskItemCheckbox', {
-		filter: (node) => node.nodeName === 'INPUT' && node.getAttribute('type') === 'checkbox',
-		replacement: () => ''
-	});
-
-	turndownService.addRule('taskListItems', {
-		filter: (node) =>
-			node.nodeName === 'LI' &&
-			(node.getAttribute('data-checked') === 'true' ||
-				node.getAttribute('data-checked') === 'false'),
-		replacement: function (content, node) {
-			const checked = node.getAttribute('data-checked') === 'true';
-			// Trim TipTap's block wrapper; 4-space continuation keeps sublists and fences nested.
-			content = content.trim().replace(/\n(?=.)/g, '\n    ');
-			return `- [${checked ? 'x' : ' '}] ${content}\n`;
-		}
-	});
-
-	// Convert TipTap mention spans -> serialized mention tags.
-	turndownService.addRule('mentions', {
-		filter: (node) => node.nodeName === 'SPAN' && node.getAttribute('data-type') === 'mention',
-		replacement: (_content, node: HTMLElement) => {
-			const id = node.getAttribute('data-id') || '';
-			// TipTap stores the trigger char in data-mention-suggestion-char (usually "@")
-			const ch = node.getAttribute('data-mention-suggestion-char') || '@';
-			return `<${ch}${id}>`;
-		}
-	});
-
-	turndownService.addRule('underline', {
-		filter: 'u',
-		replacement: (content) => `<u>${content}</u>`
-	});
-
-	import { onMount, onDestroy, tick, getContext, getAllContexts } from 'svelte';
-	import { createEventDispatcher } from 'svelte';
-
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-	const componentContext = getAllContexts();
-	const eventDispatch = createEventDispatcher();
-
-	import {
-		Fragment,
-		DOMParser,
-		DOMSerializer,
-		Slice,
-		type Node,
-		type Schema
-	} from 'prosemirror-model';
-	import { EditorState, Plugin, PluginKey, TextSelection, Selection } from 'prosemirror-state';
-	import { Decoration, DecorationSet } from 'prosemirror-view';
-	import { Editor, Extension, markInputRule, mergeAttributes } from '@tiptap/core';
-
-	import { AIAutocompletion, setFollowUpSuggestion } from './RichTextInput/AutoCompletion.js';
-
+	import { onDestroy, onMount } from 'svelte';
+	import { Editor, mergeAttributes } from '@tiptap/core';
 	import StarterKit from '@tiptap/starter-kit';
-
-	// Bubble and Floating menus are currently fixed to v2 due to styling issues in v3
-	// TODO: Update to v3 when styling issues are resolved
-	import BubbleMenu from '@tiptap/extension-bubble-menu';
-	import FloatingMenu, { FloatingMenuView } from '@tiptap/extension-floating-menu';
-
-	class MountedFloatingMenuView extends FloatingMenuView {
-		updatePosition() {
-			// Tiptap leaves a pending resize timer alive after destroying a menu.
-			// Switching note tabs can destroy its view before that timer runs.
-			if (this.editor.isDestroyed || this.view.isDestroyed) return;
-			super.updatePosition();
-		}
-	}
-
-	const MountedFloatingMenu = FloatingMenu.extend({
-		addProseMirrorPlugins() {
-			const element = this.options.element;
-			if (!element) return [];
-			return [
-				new Plugin({
-					key:
-						typeof this.options.pluginKey === 'string'
-							? new PluginKey(this.options.pluginKey)
-							: this.options.pluginKey,
-					view: (view) =>
-						new MountedFloatingMenuView({ ...this.options, element, editor: this.editor, view })
-				})
-			];
-		}
-	});
-
 	import { TableKit } from '@tiptap/extension-table';
 	import { ListKit } from '@tiptap/extension-list';
-	import { Placeholder, CharacterCount } from '@tiptap/extensions';
-
-	import Image from './RichTextInput/Image/index.js';
-	import FileAttachment from './RichTextInput/FileAttachment';
-	// import TiptapImage from '@tiptap/extension-image';
-
-	import FileHandler from '@tiptap/extension-file-handler';
+	import { CharacterCount, Placeholder } from '@tiptap/extensions';
 	import Typography from '@tiptap/extension-typography';
 	import Highlight from '@tiptap/extension-highlight';
-	import Code from '@tiptap/extension-code';
-	import Italic from '@tiptap/extension-italic';
 	import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
-
-	const CopyableCodeBlock = CodeBlockLowlight.extend({
-		addNodeView() {
-			return ({ node, editor, getPos }) => {
-				const dom = document.createElement('div');
-				dom.className = 'relative my-6';
-				const { dom: pre, contentDOM } = DOMSerializer.renderSpec(
-					document,
-					DOMSerializer.fromSchema(editor.schema).nodes[node.type.name](node)
-				);
-				(pre as HTMLElement).classList.add('hljs');
-				(pre as HTMLElement).style.margin = '0';
-				const button = document.createElement('button');
-				button.type = 'button';
-				button.contentEditable = 'false';
-				button.className =
-					'not-prose absolute end-2 top-2 rounded-lg px-2.5 py-1 text-xs font-normal text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-850';
-				button.textContent = $i18n.t('Copy');
-				button.onclick = async () => {
-					const pos = getPos();
-					if (typeof pos !== 'number') return;
-					const code = editor.state.doc.nodeAt(pos);
-					if (!code) return;
-					if (await copyToClipboard(code.textContent)) {
-						toast.success($i18n.t('Copied to clipboard'));
-					} else {
-						toast.error($i18n.t('Could not copy to clipboard. Please try again.'));
-					}
-				};
-				dom.append(button, pre);
-				return {
-					dom,
-					contentDOM: contentDOM as HTMLElement,
-					stopEvent: (event) => button.contains(event.target as globalThis.Node)
-				};
-			};
-		}
-	});
-
-	// Use lookbehind so the backtick rule does not capture and delete the preceding character.
-	// Upstream fix: https://github.com/ueberdosis/tiptap/pull/7124
-	const backtickInputRegex = /(?<=\s|^)`([^`]+)`(?!`)$/;
-	const FixedCode = Code.extend({
-		addInputRules() {
-			return [
-				markInputRule({
-					find: backtickInputRegex,
-					type: this.type
-				})
-			];
-		}
-	});
-
-	// Prompt inputs need literal asterisks preserved, while toolbar-applied italic should still work.
-	const PromptItalic = Italic.extend({
-		addInputRules() {
-			return [];
-		},
-		addPasteRules() {
-			return [];
-		}
-	});
-
+	import TiptapImage from '@tiptap/extension-image';
 	import Mention from '@tiptap/extension-mention';
-	import FormattingButtons from './RichTextInput/FormattingButtons.svelte';
+	import { common, createLowlight } from 'lowlight';
+	import { htmlToEchoMarkdown } from '$lib/utils/editorJson';
 
-	import { PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
-	import { createLowlight } from 'lowlight';
-	import hljs from 'highlight.js';
+	const lowlight = createLowlight(common);
 
-	export let oncompositionstart = (e) => {};
-	export let oncompositionend = (e) => {};
-	export let onChange = (e) => {};
-
-	// create a lowlight instance with all languages loaded
-	const lowlight = createLowlight(
-		hljs.listLanguages().reduce(
-			(obj, lang) => {
-				obj[lang] = () => hljs.getLanguage(lang);
-				return obj;
-			},
-			{} as Record<string, any>
-		)
-	);
-
-	export let editor: Editor | null = null;
-	$: eventDispatch('editor', editor);
-
-	export let socket = null;
-	export let user = null;
-	export let files = [];
-
-	export let documentId = '';
-
-	export let className = 'input-prose min-h-fit h-full';
-	export let placeholder: string | undefined = undefined;
-	let _placeholder = '';
-
-	$: if ((placeholder ?? $i18n.t('Type here...')) !== _placeholder) {
-		setPlaceholder(placeholder ?? $i18n.t('Type here...'));
-	}
-
-	const setPlaceholder = (value: string) => {
-		_placeholder = value;
-		if (editor) {
-			editor?.view.dispatch(editor.state.tr);
+	const EchoMention = Mention.extend({
+		addAttributes() {
+			return {
+				id: {
+					default: null,
+					parseHTML: (el: HTMLElement) => el.getAttribute('data-id'),
+					renderHTML: (attrs: { id?: string | null }) =>
+						attrs.id ? { 'data-id': attrs.id } : {}
+				},
+				label: {
+					default: null,
+					parseHTML: (el: HTMLElement) => el.getAttribute('data-label'),
+					renderHTML: (attrs: { label?: string | null }) =>
+						attrs.label ? { 'data-label': attrs.label } : {}
+				},
+				mentionSuggestionChar: {
+					default: '@',
+					parseHTML: (el: HTMLElement) => el.getAttribute('data-mention-suggestion-char') || '@',
+					renderHTML: (attrs: { mentionSuggestionChar?: string }) => ({
+						'data-mention-suggestion-char': attrs.mentionSuggestionChar || '@'
+					})
+				}
+			};
+		},
+		renderHTML({ node, HTMLAttributes }) {
+			const ch = node.attrs.mentionSuggestionChar || '@';
+			const display = node.attrs.label || node.attrs.id || '';
+			return [
+				'span',
+				mergeAttributes({ 'data-type': 'mention', class: 'echo-mention' }, HTMLAttributes),
+				`${ch}${display}`
+			];
 		}
-	};
+	});
 
-	export let richText = true;
-	export let autoFormat = true;
-	export let dragHandle = false;
-	export let link = false;
-	export let image = false;
-	export let allowExternalImages = false;
-	export let fileHandler = false;
-	export let attachments = false;
-	export let suggestions: Partial<import('@tiptap/suggestion').SuggestionOptions>[] | null = null;
+	let {
+		id = 'echo-richtext-input',
+		name = 'echo-richtext-input',
+		value = '',
+		placeholder = '',
+		editable = true,
+		richText = true,
+		messageInput = false,
+		showFormattingToolbar = false,
+		floatingMenuPlacement = 'top-start',
+		shiftEnter = true,
+		className = '',
+		maxCharacters = 0,
+		onChange,
+		onKeydown,
+		onPaste,
+		onSubmit
+	}: {
+		id?: string;
+		name?: string;
+		value?: string;
+		placeholder?: string;
+		editable?: boolean;
+		richText?: boolean;
+		messageInput?: boolean;
+		showFormattingToolbar?: boolean;
+		floatingMenuPlacement?: string;
+		shiftEnter?: boolean;
+		className?: string;
+		maxCharacters?: number;
+		onChange?: (payload: { html: string; md: string; json: unknown }) => void;
+		onKeydown?: (event: KeyboardEvent) => void;
+		onPaste?: (event: ClipboardEvent) => void;
+		onSubmit?: () => void;
+	} = $props();
 
-	export let onFileDrop = (currentEditor, files, pos) => {
-		files.forEach((file) => {
-			const fileReader = new FileReader();
+	let editorEl = $state<HTMLDivElement | null>(null);
+	let textareaEl = $state<HTMLTextAreaElement | null>(null);
+	let editor = $state.raw<Editor | null>(null);
+	let plainText = $state('');
+	let lastEmittedMd = '';
 
-			fileReader.readAsDataURL(file);
-			fileReader.onload = () => {
-				currentEditor
-					.chain()
-					.insertContentAt(pos, {
-						type: 'image',
-						attrs: {
-							src: fileReader.result
-						}
-					})
-					.focus()
-					.run();
-			};
-		});
-	};
+	$effect(() => {
+		plainText = value ?? '';
+	});
 
-	export let onFilePaste = (currentEditor, files, htmlContent) => {
-		files.forEach((file) => {
-			if (htmlContent) {
-				// if there is htmlContent, stop manual insertion & let other extensions handle insertion via inputRule
-				// you could extract the pasted file from this url string and upload it to a server for example
-				console.log(htmlContent); // eslint-disable-line no-console
-				return false;
-			}
+	$effect(() => {
+		if (editor && editor.isEditable !== editable) {
+			editor.setEditable(editable);
+		}
+	});
 
-			const fileReader = new FileReader();
-
-			fileReader.readAsDataURL(file);
-			fileReader.onload = () => {
-				currentEditor
-					.chain()
-					.insertContentAt(currentEditor.state.selection.anchor, {
-						type: 'image',
-						attrs: {
-							src: fileReader.result
-						}
-					})
-					.focus()
-					.run();
-			};
-		});
-	};
-
-	const getMentionText = ({ node, suggestion }) => {
-		const id = node.attrs.id ?? '';
-		const label = node.attrs.label ?? id;
-		const ch = node.attrs.mentionSuggestionChar ?? suggestion?.char ?? '@';
-		return `${ch}${label}`;
-	};
-
-	// Plain-text mode still preserves mention identities from the clipboard's HTML.
-	const plainMentionPaste = (slice: Slice, schema: Schema): Fragment | null => {
-		const nodes: Node[] = [];
-		let hasMention = false;
-		let firstBlock = true;
-		slice.content.descendants((node) => {
-			if (node.isTextblock) {
-				if (!firstBlock) nodes.push(schema.nodes.hardBreak.create());
-				firstBlock = false;
-			}
-			if (node.type.name === 'mention') {
-				hasMention = true;
-				nodes.push(node.mark([]));
-				return false;
-			}
-			if (node.isText) nodes.push(schema.text(node.text!));
-			else if (node.type.name === 'hardBreak') nodes.push(node.mark([]));
-		});
-		return hasMention ? Fragment.fromArray(nodes) : null;
-	};
-
-	export let onSelectionUpdate = (e) => {};
-
-	export let id = '';
-	export let value = '';
-	export let html = '';
-
-	export let json = false;
-	export let raw = false;
-	export let editable = true;
-	export let extensions: import('@tiptap/core').AnyExtension[] = [];
-	export let collaboration = false;
-
-	export let showFormattingToolbar = true;
-
-	export let preserveBreaks = false;
-	export let generateAutoCompletion: Function = async () => null;
-	export let autocomplete = false;
-	export let followUpSuggestion = '';
-
-	$: if (editor && !editor.isDestroyed) {
-		setFollowUpSuggestion(editor.view, followUpSuggestion);
-	}
-
-	export let messageInput = false;
-	export let shiftEnter = false;
-	export let largeTextAsFile = false;
-	export let insertPromptAsRichText = false;
-	export let floatingMenuPlacement = 'bottom-start';
-
-	// Keep focus off the chat input during a call so the call overlay's M shortcut works
-	$: suppressAutoFocus = messageInput && $showCallOverlay;
-
-	let content = null;
-	let htmlValue = '';
-	let jsonValue = '';
-	let mdValue = '';
-
-	const serializeContent = (richText: boolean) => {
+	$effect(() => {
 		if (!editor) return;
-
-		htmlValue = editor.getHTML();
-		jsonValue = editor.getJSON();
-
-		if (richText) {
-			mdValue = turndownService
-				.turndown(
-					htmlValue
-						.replace(/<p><\/p>/g, '<br/>')
-						.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
-				)
-				.replace(/\u00a0/g, ' ');
-		} else {
-			mdValue = turndownService
-				.turndown(
-					htmlValue
-						// Replace empty paragraphs with line breaks
-						.replace(/<p><\/p>/g, '<br/>')
-						// Replace multiple spaces with non-breaking spaces
-						.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
-						// Replace tabs with non-breaking spaces (preserve indentation)
-						.replace(/\t/g, '\u00a0\u00a0\u00a0\u00a0') // 1 tab = 4 spaces
-				)
-				// Convert non-breaking spaces back to regular spaces for markdown
-				.replace(/\u00a0/g, ' ');
+		const nextVal = value ?? '';
+		if (nextVal !== lastEmittedMd) {
+			lastEmittedMd = nextVal;
+			if (nextVal === '') {
+				editor.commands.clearContent(false);
+			} else if (editor.getText().trim() !== nextVal.trim()) {
+				editor.commands.setContent(textToHtml(nextVal), { emitUpdate: false });
+			}
 		}
-	};
+	});
 
-	$: serializeContent(richText);
-
-	export let cursorTarget = null;
-	$: if (cursorTarget && editor) {
-		const target = cursorTarget;
-		cursorTarget = null;
-		editor.commands.focus(Math.min(target.cursor_position ?? 0, editor.state.doc.content.size));
-	}
-	export const flush = async () => {
-		await tick();
-	};
-
-	let floatingMenuElement: Element | null = null;
-	let bubbleMenuElement: Element | null = null;
-	let formattingDismissed = false;
-	let element: Element | null = null;
-
-	let pendingUpdate = null;
-	let destroyed = false;
-
-	const options = {
-		throwOnError: false
-	};
-
-	$: if (editor) {
-		editor.setOptions({
-			editable: editable
-		});
+	function escapeHtml(text: string): string {
+		return text
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;');
 	}
 
-	$: if (value === null && html !== null && editor) {
-		editor.commands.setContent(html);
+	function textToHtml(text: string): string {
+		if (!text) return '';
+		const lines = text.split('\n');
+		return lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('');
 	}
 
-	export const getWordAtDocPos = () => {
-		if (!editor) return '';
-		const { state } = editor.view;
-		const pos = state.selection.from;
-		const doc = state.doc;
-		const resolvedPos = doc.resolve(pos);
-		const textBlock = resolvedPos.parent;
-		const paraStart = resolvedPos.start();
-		const text = textBlock.textContent;
-		const offset = resolvedPos.parentOffset;
-
-		let wordStart = offset,
-			wordEnd = offset;
-		while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) wordStart--;
-		while (wordEnd < text.length && !/\s/.test(text[wordEnd])) wordEnd++;
-
-		const word = text.slice(wordStart, wordEnd);
-
-		return word;
-	};
-
-	// Returns {start, end} of the word at pos
-	function getWordBoundsAtPos(doc, pos) {
-		const resolvedPos = doc.resolve(pos);
-		const textBlock = resolvedPos.parent;
-		const paraStart = resolvedPos.start();
-		const text = textBlock.textContent;
-
-		const offset = resolvedPos.parentOffset;
-		let wordStart = offset,
-			wordEnd = offset;
-		while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) wordStart--;
-		while (wordEnd < text.length && !/\s/.test(text[wordEnd])) wordEnd++;
-		return {
-			start: paraStart + wordStart,
-			end: paraStart + wordEnd
-		};
-	}
-
-	export const replaceCommandWithText = async (text) => {
-		const { state, dispatch } = editor.view;
-		const { selection } = state;
-		const pos = selection.from;
-
-		// Get the plain text of this document
-		// const docText = state.doc.textBetween(0, state.doc.content.size, '\n', '\n');
-
-		// Find the word boundaries at cursor
-		const { start, end } = getWordBoundsAtPos(state.doc, pos);
-
-		let tr = state.tr;
-
-		if (insertPromptAsRichText) {
-			const htmlContent = DOMPurify.sanitize(
-				marked
-					.parse(text, {
-						breaks: true,
-						gfm: true
-					})
-					.trim()
-			);
-
-			// Give the sanitized HTML a temporary home while the parser unpacks it.
-			const tempDiv = document.createElement('div');
-			tempDiv.innerHTML = htmlContent;
-
-			// Convert HTML to ProseMirror nodes
-			const fragment = DOMParser.fromSchema(state.schema).parse(tempDiv);
-
-			// Unpack the fragment; paragraph wrappers come off in the loop below.
-			const content = fragment.content;
-			let nodesToInsert = [];
-
-			content.forEach((node) => {
-				if (node.type.name === 'paragraph') {
-					// Keep the paragraph contents; leave the packing material behind.
-					nodesToInsert.push(...node.content.content);
-				} else {
-					nodesToInsert.push(node);
-				}
-			});
-
-			tr = tr.replaceWith(start, end, nodesToInsert);
-			// Park the caret after the inserted nodes, not back at the loading dock.
-			const newPos = start + nodesToInsert.reduce((sum, node) => sum + node.nodeSize, 0);
-			tr = tr.setSelection(Selection.near(tr.doc.resolve(newPos)));
-		} else {
-			if (text.includes('\n')) {
-				// Keep the first line inline and wrap subsequent lines in paragraphs.
-				const lines = text.split('\n');
-				const nodes = lines.map(
-					(line, index) =>
-						index === 0
-							? state.schema.text(line ? line : []) // First line is plain text
-							: state.schema.nodes.paragraph.create({}, line ? state.schema.text(line) : undefined) // Subsequent lines are paragraphs
-				);
-
-				// Replace the current word in the pending transaction; dispatch after setting the selection.
-				tr = tr.replaceWith(start, end, nodes);
-
-				let newSelectionPos;
-
-				// Sum node sizes from the insertion point to locate the end of the inserted content.
-				let lastPos = start;
-				for (let i = 0; i < nodes.length; i++) {
-					lastPos += nodes[i].nodeSize;
-				}
-				// Use that boundary to find the nearest valid text selection below.
-				newSelectionPos = lastPos;
-
-				tr = tr.setSelection(TextSelection.near(tr.doc.resolve(newSelectionPos)));
+	export function setText(text: string): void {
+		const next = text ?? '';
+		lastEmittedMd = next;
+		plainText = next;
+		if (editor && !editor.isDestroyed) {
+			if (!next) {
+				editor.commands.clearContent(false);
 			} else {
-				tr = tr.replaceWith(
-					start,
-					end, // replace this range
-					text !== '' ? state.schema.text(text) : []
-				);
-
-				tr = tr.setSelection(
-					state.selection.constructor.near(tr.doc.resolve(start + text.length + 1))
-				);
+				editor.commands.setContent(textToHtml(next), { emitUpdate: false });
 			}
 		}
-
-		dispatch(tr);
-
-		await tick();
-		// selectNextTemplate(state, dispatch);
-	};
-
-	export const setText = (text: string) => {
-		if (!editor || !editor.view) return;
-
-		if (text === '') {
-			editor.commands.clearContent();
-		} else {
-			// Convert each line to a <p>, replacing mention tags with proper
-			// TipTap mention spans that the editor's DOMParser will recognise.
-			const lines = text.split('\n');
-			const htmlContent = lines
-				.map((line) => {
-					if (!line) return '<p></p>';
-					// Escape HTML entities in the line FIRST so we don't corrupt
-					// user text that happens to contain < or >, then re-inject
-					// the mention spans.
-					const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-					// Now replace the escaped mention patterns back into real spans
-					const withMentions = escaped.replace(
-						/&lt;([@#]|\/(?=CMD:))([^|&\s]+)(?:\|([^&]*?))?&gt;/g,
-						(_match, ch, id, label) => {
-							const fallback = ch === '/' ? id.replace(/^CMD:/, '') : id;
-							const display = label?.length ? label : fallback;
-							const dataId = label?.length ? `${id}|${display}` : id;
-							return `<span class="mention" data-type="mention" data-id="${dataId}" data-label="${display}" data-mention-suggestion-char="${ch}">${ch}${display}</span>`;
-						}
-					);
-					return `<p>${withMentions}</p>`;
-				})
-				.join('');
-
-			editor.commands.setContent(htmlContent);
-		}
-
-		selectNextTemplate(editor.view.state, editor.view.dispatch);
-
-		// Ensure the editor is still valid before trying to focus
-		if (!suppressAutoFocus) {
-			focus();
-		}
-	};
-
-	export const insertContent = (content) => {
-		if (!editor || !editor.view) return;
-		const { state, view } = editor;
-		const { schema, tr } = state;
-
-		// If content is a string, convert it to a ProseMirror node
-		const htmlContent = marked.parse(content);
-
-		// insert the HTML content at the current selection
-		editor.commands.insertContent(htmlContent);
-
-		focus();
-	};
-
-	// Convert text to ProseMirror nodes, using hardBreak for newlines
-	const textToNodes = (state, text) => {
-		if (!text.includes('\n')) return state.schema.text(text);
-		const nodes = [];
-		text.split('\n').forEach((line, i) => {
-			if (i > 0) nodes.push(state.schema.nodes.hardBreak.create());
-			if (line) nodes.push(state.schema.text(line));
-		});
-		return nodes;
-	};
-
-	export const replaceVariables = (variables) => {
-		if (!editor || !editor.view) return;
-		const { state, view } = editor;
-		const { doc } = state;
-
-		// Create a transaction to replace variables
-		let tr = state.tr;
-		let offset = 0; // Track position changes due to text length differences
-
-		// Collect all replacements first to avoid position conflicts
-		const replacements = [];
-
-		doc.descendants((node, pos) => {
-			if (node.isText && node.text) {
-				const text = node.text;
-				const replacedText = text.replace(/{{\s*([^|}]+)(?:\|[^}]*)?\s*}}/g, (match, varName) => {
-					const trimmedVarName = varName.trim();
-					return variables.hasOwnProperty(trimmedVarName)
-						? String(variables[trimmedVarName])
-						: match;
-				});
-
-				if (replacedText !== text) {
-					replacements.push({
-						from: pos,
-						to: pos + text.length,
-						text: replacedText
-					});
-				}
-			}
-		});
-
-		// Apply replacements in reverse order to maintain correct positions
-		replacements.reverse().forEach(({ from, to, text }) => {
-			tr = tr.replaceWith(from, to, text !== '' ? textToNodes(state, text) : []);
-		});
-
-		// Only dispatch if there are changes
-		if (replacements.length > 0) {
-			view.dispatch(tr);
-		}
-	};
-
-	export const focus = (options: FocusOptions = {}) => {
-		if (editor && editor.view) {
-			// Retired editors do not take focus requests.
-			if (editor.isDestroyed) {
-				return;
-			}
-
-			try {
-				if (options.preventScroll && editor.view.dom instanceof HTMLElement) {
-					editor.view.dom.focus(options);
-				} else {
-					editor.view.focus();
-					// Bring the selection into view; the caret should not play hide-and-seek.
-					editor.view.dispatch(editor.view.state.tr.scrollIntoView());
-				}
-			} catch (e) {
-				// sometimes focusing throws an error, ignore
-				console.warn('Error focusing editor', e);
-			}
-		}
-	};
-
-	// Function to find the next template in the document
-	function findNextTemplate(doc, from = 0) {
-		const patterns = [{ start: '{{', end: '}}' }];
-
-		let result = null;
-
-		doc.nodesBetween(from, doc.content.size, (node, pos) => {
-			if (result) return false; // Stop if we've found a match
-			if (node.isText) {
-				const text = node.text;
-				let index = Math.max(0, from - pos);
-				while (index < text.length) {
-					for (const pattern of patterns) {
-						if (text.startsWith(pattern.start, index)) {
-							const endIndex = text.indexOf(pattern.end, index + pattern.start.length);
-							if (endIndex !== -1) {
-								result = {
-									from: pos + index,
-									to: pos + endIndex + pattern.end.length
-								};
-								return false; // Stop searching
-							}
-						}
-					}
-					index++;
-				}
-			}
-		});
-
-		return result;
 	}
 
-	// Function to select the next template in the document
-	function selectNextTemplate(state, dispatch) {
-		const { doc, selection } = state;
-		const from = selection.to;
-		let template = findNextTemplate(doc, from);
-
-		if (!template) {
-			// If not found, search from the beginning
-			template = findNextTemplate(doc, 0);
+	export function focus(options?: FocusOptions): void {
+		if (richText && editor && !editor.isDestroyed) {
+			editor.commands.focus('end');
+			return;
 		}
-
-		if (template) {
-			if (dispatch) {
-				const tr = state.tr.setSelection(TextSelection.create(doc, template.from, template.to));
-				dispatch(tr);
-
-				// Scroll to the selected template
-				dispatch(
-					tr.scrollIntoView().setMeta('preventScroll', true) // Prevent default scrolling behavior
-				);
-			}
-			return true;
-		}
-		return false;
+		textareaEl?.focus(options);
 	}
 
-	export const setContent = (content) => {
-		editor.commands.setContent(content);
-	};
-
-	const selectTemplate = () => {
-		if (value !== '') {
-			// After updating the state, try to find and select the next template
-			setTimeout(() => {
-				if (destroyed || !editor || editor.isDestroyed) return;
-				const templateFound = selectNextTemplate(editor.view.state, editor.view.dispatch);
-				if (!templateFound && !suppressAutoFocus) {
-					editor.commands.focus('end');
-				}
-			}, 0);
+	export function insertText(text: string): void {
+		if (richText && editor && !editor.isDestroyed) {
+			editor.chain().focus().insertContent(text).run();
+			return;
 		}
-	};
+		plainText = `${plainText}${text}`;
+		onChange?.({ html: '', md: plainText, json: null });
+	}
 
-	const SelectionDecoration = Extension.create({
-		name: 'selectionDecoration',
-		addProseMirrorPlugins() {
-			return [
-				new Plugin({
-					key: new PluginKey('selection'),
-					props: {
-						decorations: (state) => {
-							const { selection } = state;
-							const { isFocused } = this.editor;
-
-							if (isFocused || selection.empty) {
-								return null;
-							}
-
-							return DecorationSet.create(state.doc, [
-								Decoration.inline(selection.from, selection.to, {
-									class: 'editor-selection'
-								})
-							]);
+	export function insertMention(item: {
+		id: string;
+		label: string;
+		char?: string;
+	}): void {
+		if (richText && editor && !editor.isDestroyed) {
+			editor
+				.chain()
+				.focus()
+				.insertContent([
+					{
+						type: 'mention',
+						attrs: {
+							id: item.id,
+							label: item.label,
+							mentionSuggestionChar: item.char ?? '@'
 						}
-					}
-				})
-			];
+					},
+					{ type: 'text', text: ' ' }
+				])
+				.run();
+			return;
 		}
-	});
+		const ch = item.char ?? '@';
+		const formatted = item.label && !item.id.includes('|') ? `${item.id}|${item.label}` : item.id;
+		insertText(`<${ch}${formatted}> `);
+	}
 
-	import { listDragHandlePlugin } from './RichTextInput/listDragHandlePlugin.js';
-	import BlockHandle from './RichTextInput/BlockHandle.svelte';
-
-	const ListItemDragHandle = Extension.create({
-		name: 'listItemDragHandle',
-		addProseMirrorPlugins() {
-			return [
-				listDragHandlePlugin({
-					itemTypeNames: ['listItem', 'taskItem'],
-					getEditor: () => this.editor
-				})
-			];
+	function handlePlainKeydown(event: KeyboardEvent) {
+		onKeydown?.(event);
+		if (event.defaultPrevented || event.isComposing) return;
+		if (messageInput && event.key === 'Enter' && shiftEnter && !event.shiftKey) {
+			event.preventDefault();
+			onSubmit?.();
 		}
-	});
+	}
 
-	onMount(async () => {
-		content = value;
+	function handlePlainInput(event: Event) {
+		const target = event.currentTarget as HTMLTextAreaElement;
+		plainText = target.value;
+		lastEmittedMd = plainText;
+		onChange?.({ html: '', md: plainText, json: null });
+	}
 
-		if (json) {
-			if (!content) {
-				content = html ? html : null;
-			}
-		} else {
-			if (preserveBreaks) {
-				turndownService.addRule('preserveBreaks', {
-					filter: 'br', // Target <br> elements
-					replacement: function (content) {
-						return '<br/>';
-					}
-				});
-			}
-
-			if (!raw) {
-				async function tryParse(value, attempts = 3, interval = 100) {
-					try {
-						// Try parsing the value
-						return marked.parse(value.replaceAll(`\n<br/>`, `<br/>`), {
-							breaks: false
-						});
-					} catch (error) {
-						// If no attempts remain, fallback to plain text
-						if (attempts <= 1) {
-							return value;
-						}
-						// Wait for the interval, then retry
-						await new Promise((resolve) => setTimeout(resolve, interval));
-						return tryParse(value, attempts - 1, interval); // Recursive call
-					}
-				}
-
-				// Usage example
-				content = await tryParse(value);
-			}
-		}
-
-		if (destroyed) return;
+	onMount(() => {
+		if (!richText || !editorEl) return;
 		editor = new Editor({
-			element: element,
-			extensions: [
-				...extensions,
-				StarterKit.configure({
-					link: link ? { autolink: autoFormat, linkOnPaste: autoFormat } : false,
-					code: false, // Disabled in favor of FixedCode (see workaround above)
-					...(messageInput ? { italic: false } : {}),
-					// When rich text is on, ListKit + CodeBlockLowlight provide these.
-					// Disable StarterKit's equivalents to avoid duplicate extension names.
-					...(richText
-						? {
-								codeBlock: false,
-								bulletList: false,
-								orderedList: false,
-								listItem: false,
-								listKeymap: false
-							}
-						: {}),
-					// When rich text is off, disable Strike from StarterKit so we can
-					// re-add it below without its Mod-Shift-s shortcut (which conflicts
-					// with the Toggle Sidebar shortcut). When rich text is on, the user
-					// can undo strikethrough via the toolbar, so the shortcut is fine.
-					...(richText ? {} : { strike: false })
-				}),
-				FixedCode,
-				...(messageInput ? [PromptItalic] : []),
-				...(dragHandle ? [ListItemDragHandle] : []),
-				Placeholder.configure({ placeholder: () => _placeholder, showOnlyWhenEditable: false }),
-				...(messageInput ? [] : [SelectionDecoration]),
-
-				...(richText
-					? [
-							CopyableCodeBlock.configure({
-								// Auto-detecting the language freezes long documents.
-								lowlight: {
-									...lowlight,
-									highlightAuto: (code: string) => lowlight.highlight('plaintext', code)
-								}
-							}),
-							Typography,
-							TableKit.configure({
-								table: { resizable: true }
-							}),
-							ListKit.configure({
-								taskItem: {
-									nested: true
-								}
-							})
-						]
-					: []),
-				...(suggestions
-					? [
-							Mention.configure({
-								HTMLAttributes: { class: 'mention' },
-								renderText: getMentionText,
-								renderHTML: ({ options, node, suggestion }) => [
-									'span',
-									options.HTMLAttributes,
-									getMentionText({ node, suggestion })
-								],
-								suggestions: suggestions
-							})
-						]
-					: []),
-
-				CharacterCount.configure({}),
-				...(image
-					? [Image.configure({ allowBase64: attachments, allowExternal: allowExternalImages })]
-					: []),
-				...(attachments ? [FileAttachment.configure({ context: componentContext })] : []),
-				...(fileHandler
-					? [
-							FileHandler.configure({
-								onDrop: onFileDrop,
-								onPaste: onFilePaste
-							})
-						]
-					: []),
-				...(autocomplete || messageInput
-					? [
-							AIAutocompletion.configure({
-								generateCompletion: async (text) => {
-									if (!autocomplete || text.trim().length === 0) {
-										return null;
-									}
-
-									const suggestion = await generateAutoCompletion(text).catch(() => null);
-									if (!suggestion || suggestion.trim().length === 0) {
-										return null;
-									}
-
-									return suggestion;
-								}
-							})
-						]
-					: []),
-				...(richText && showFormattingToolbar
-					? [
-							BubbleMenu.configure({
-								element: bubbleMenuElement,
-								appendTo: () => document.body,
-								options: {
-									strategy: 'fixed',
-									placement: 'top',
-									offset: 2
-								},
-								shouldShow: ({ editor, view, state, oldState, from, to }) => {
-									// safety check
-									if (!editor || !editor.view || editor.isDestroyed) {
-										return false;
-									}
-									// Only show when editor is focused and text is selected
-									return view.hasFocus() && from !== to;
-								}
-							}),
-							MountedFloatingMenu.configure({
-								element: floatingMenuElement,
-								appendTo: () => document.body,
-								options: {
-									strategy: 'fixed',
-									placement: floatingMenuPlacement,
-									offset: 4
-								},
-								shouldShow: ({ editor, view, state, oldState }) => {
-									// safety check
-									if (!editor || !editor.view || editor.isDestroyed) {
-										return false;
-									}
-									const { selection } = state;
-									const { $anchor, empty } = selection;
-									const isRootDepth = $anchor.depth === 1;
-									const isEmptyTextBlock =
-										$anchor.parent.isTextblock &&
-										!$anchor.parent.type.spec.code &&
-										!$anchor.parent.textContent &&
-										$anchor.parent.childCount === 0;
-
-									// Only show on empty paragraphs at root depth
-									return (
-										view.hasFocus() && empty && isRootDepth && isEmptyTextBlock && editor.isEditable
-									);
-								}
-							})
-						]
-					: [])
-			],
-			content,
+			element: editorEl,
 			editable,
-			autofocus: messageInput && !$showCallOverlay,
-			onTransaction: ({ transaction }) => {
-				if (!editor) return;
-
-				// Defer Svelte reactivity trigger to rAF so we don't interleave
-				// DOM reads/writes with ProseMirror's updateStateInner.
-				if (!pendingUpdate) {
-					pendingUpdate = requestAnimationFrame(() => {
-						pendingUpdate = null;
-						if (editor && !editor.isDestroyed) {
-							editor = editor;
-						}
-					});
-				}
-
-				// Compare the final document to include changes from appended transactions.
-				if (jsonValue === '' || transaction.before !== editor.state.doc) {
-					serializeContent(richText);
-				}
-
-				onChange({
-					html: htmlValue,
-					json: jsonValue,
-					md: mdValue
-				});
-				if (transaction.getMeta('paste')) eventDispatch('pasted');
-
-				if (json) {
-					value = jsonValue;
-				} else {
-					if (raw) {
-						value = htmlValue;
-					} else {
-						if (value !== (preserveBreaks ? mdValue : mdValue.replace(/<br\/>/g, ''))) {
-							value = preserveBreaks ? mdValue : mdValue.replace(/<br\/>/g, '');
-
-							// check if the node is paragraph as well
-							if (editor.isActive('paragraph')) {
-								if (value === '') {
-									editor.commands.clearContent();
-								}
-							}
-						}
-					}
-				}
-			},
-			editorProps: {
-				// the tiptap placeholder never becomes the field's accessible name;
-				// function form so a placeholder change is picked up after mount
-				attributes: () => ({
-					id,
-					role: 'textbox',
-					'aria-multiline': 'true',
-					'aria-label': _placeholder
+			content: value ? textToHtml(value) : '',
+			extensions: [
+				StarterKit.configure({
+					codeBlock: false,
+					bulletList: false,
+					orderedList: false,
+					listItem: false,
+					listKeymap: false
 				}),
-				transformPasted: (slice) => {
-					const stripMentionLinks = (fragment: Fragment): Fragment => {
-						const nodes: Node[] = [];
-						fragment.forEach((node) => {
-							nodes.push(
-								node.type.name === 'mention'
-									? node.mark(
-											node.marks.filter((mark) => !['link', 'underline'].includes(mark.type.name))
-										)
-									: node.isLeaf
-										? node
-										: node.copy(stripMentionLinks(node.content))
-							);
-						});
-						return Fragment.fromArray(nodes);
-					};
-					return new Slice(stripMentionLinks(slice.content), slice.openStart, slice.openEnd);
+				TableKit.configure({ table: { resizable: false } }),
+				ListKit,
+				Placeholder.configure({ placeholder }),
+				CharacterCount.configure({ limit: maxCharacters > 0 ? maxCharacters : undefined }),
+				Typography,
+				Highlight,
+				CodeBlockLowlight.configure({ lowlight }),
+				TiptapImage.configure({ inline: true, allowBase64: true }),
+				EchoMention
+			],
+			editorProps: {
+				attributes: {
+					id,
+					'data-name': name,
+					'data-floating-placement': floatingMenuPlacement,
+					class:
+						'prose prose-sm dark:prose-invert max-w-none outline-hidden focus:outline-hidden min-h-[1.5rem]'
 				},
-				handleDrop: (view, event) => {
-					// Intercept sidebar chat item drops to prevent ProseMirror
-					// from inserting the raw JSON as text. The actual handling
-					// (adding as Reference Chat) is done by MessageInput's onDrop.
-					const textData = event.dataTransfer?.getData('text/plain');
-					if (textData) {
-						try {
-							const data = JSON.parse(textData);
-							if (data.type === 'chat' && data.id) {
-								// Swallow the drop — let the parent handler deal with it
-								return true;
-							}
-						} catch (_) {
-							// Not JSON, let ProseMirror handle normally
-						}
-					}
-					return false;
-				},
-				handlePaste: (view, event, slice) => {
-					// Paste literal text when automatic formatting is disabled.
-					if (!richText || !autoFormat) {
-						// Discard formatting while retaining explicit mention identities.
+				handleKeyDown: (_view, event) => {
+					onKeydown?.(event);
+					if (event.defaultPrevented) return true;
+					if (messageInput && event.key === 'Enter' && !event.isComposing && shiftEnter && !event.shiftKey) {
 						event.preventDefault();
-						const { state, dispatch } = view;
-
-						const plainText = (event.clipboardData?.getData('text/plain') ?? '').replace(
-							/\r\n/g,
-							'\n'
-						);
-
-						if (state.selection.$from.parent.type.spec.code) {
-							dispatch(state.tr.insertText(plainText).scrollIntoView());
-							return true;
-						}
-
-						const mentions = plainMentionPaste(slice, state.schema);
-						if (mentions) {
-							dispatch(
-								state.tr
-									.replaceWith(state.selection.from, state.selection.to, mentions)
-									.setMeta('paste', true)
-									.scrollIntoView()
-							);
-							return true;
-						}
-
-						const lines = plainText.split('\n');
-						const nodes = [];
-
-						lines.forEach((line, index) => {
-							if (index > 0) {
-								nodes.push(state.schema.nodes.hardBreak.create());
-							}
-							if (line.length > 0) {
-								nodes.push(state.schema.text(line));
-							}
-						});
-
-						const fragment = Fragment.fromArray(nodes);
-						dispatch(
-							state.tr
-								.replaceWith(state.selection.from, state.selection.to, fragment)
-								.setMeta('paste', true)
-								.scrollIntoView()
-						);
-
-						return true; // handled
-					}
-
-					return false;
-				},
-				handleDOMEvents: {
-					compositionstart: (view, event) => {
-						oncompositionstart(event);
-						return false;
-					},
-					compositionend: (view, event) => {
-						oncompositionend(event);
-						return false;
-					},
-					beforeinput: (view, event) => {
-						// Workaround for Gboard's clipboard suggestion strip which sends
-						// multi-line pastes as 'insertText' rather than a standard paste event.
-						// Manually insert with hard breaks to preserve multi-line formatting.
-						const isAndroid = /Android/i.test(navigator.userAgent);
-						if (isAndroid && event.inputType === 'insertText' && event.data?.includes('\n')) {
-							event.preventDefault();
-
-							const { state, dispatch } = view;
-							const { from, to } = state.selection;
-							const lines = event.data.split('\n');
-							const nodes = [];
-
-							lines.forEach((line, index) => {
-								if (index > 0) {
-									nodes.push(state.schema.nodes.hardBreak.create());
-								}
-								if (line.length > 0) {
-									nodes.push(state.schema.text(line));
-								}
-							});
-
-							const fragment = Fragment.fromArray(nodes);
-							dispatch(state.tr.replaceWith(from, to, fragment).scrollIntoView());
-							return true;
-						}
-						return false;
-					},
-					focus: (view, event) => {
-						eventDispatch('focus', { event });
-						return false;
-					},
-					keyup: (view, event) => {
-						eventDispatch('keyup', { event });
-						return false;
-					},
-					keydown: (view, event) => {
-						if (messageInput) {
-							// Check if the current selection is inside a structured block (like codeBlock or list)
-							const { state } = view;
-							const { $head } = state.selection;
-
-							// Recursive function to check ancestors for specific node types
-							function isInside(nodeTypes: string[]): boolean {
-								let currentNode = $head;
-								while (currentNode) {
-									if (nodeTypes.includes(currentNode.parent.type.name)) {
-										return true;
-									}
-									if (!currentNode.depth) break; // Stop if we reach the top
-									currentNode = state.doc.resolve(currentNode.before()); // Move to the parent node
-								}
-								return false;
-							}
-
-							// Handle Tab Key
-							if (event.key === 'Tab') {
-								const isInCodeBlock = isInside(['codeBlock']);
-
-								if (isInCodeBlock) {
-									// Handle tab in code block - insert tab character or spaces
-									const tabChar = '\t'; // or '    ' for 4 spaces
-									editor.commands.insertContent(tabChar);
-									event.preventDefault();
-									return true; // Prevent further propagation
-								} else {
-									const handled = selectNextTemplate(view.state, view.dispatch);
-									if (handled) {
-										event.preventDefault();
-										return true;
-									}
-								}
-							}
-
-							if (event.key === 'Enter') {
-								const isCtrlPressed = event.ctrlKey || event.metaKey; // metaKey is for Cmd key on Mac
-
-								const { state } = view;
-								const { $from } = state.selection;
-								const lineStart = $from.before($from.depth);
-								const lineEnd = $from.after($from.depth);
-								const lineText = state.doc.textBetween(lineStart, lineEnd, '\n', '\0').trim();
-								if (event.shiftKey && !isCtrlPressed) {
-									if (lineText.startsWith('```')) {
-										// Fix GitHub issue #16337: prevent backtick removal for lines starting with ```
-										return false; // Let ProseMirror handle the Enter key normally
-									}
-
-									editor.commands.enter(); // Insert a new line
-									view.dispatch(view.state.tr.scrollIntoView()); // Move viewport to the cursor
-									event.preventDefault();
-									return true;
-								} else {
-									const isInCodeBlock = isInside(['codeBlock']);
-									const isInList = isInside(['listItem', 'bulletList', 'orderedList', 'taskList']);
-									const isInHeading = isInside(['heading']);
-
-									console.log({ isInCodeBlock, isInList, isInHeading });
-
-									if (isInCodeBlock || isInList || isInHeading) {
-										// Let ProseMirror handle the normal Enter behavior
-										return false;
-									}
-
-									const suggestionsElement = document.getElementById('suggestions-container');
-									if (lineText.startsWith('#') && suggestionsElement) {
-										console.log('Letting heading suggestion handle Enter key');
-										return true;
-									}
-								}
-							}
-
-							// Handle shift + Enter for a line break
-							if (shiftEnter) {
-								if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.metaKey) {
-									editor.commands.setHardBreak(); // Insert a hard break
-									view.dispatch(view.state.tr.scrollIntoView()); // Move viewport to the cursor
-									event.preventDefault();
-									return true;
-								}
-							}
-						}
-						eventDispatch('keydown', { event });
-						return false;
-					},
-					paste: (view, event) => {
-						if (event.clipboardData) {
-							const plainText = event.clipboardData.getData('text/plain');
-							if (plainText) {
-								if (largeTextAsFile && plainText.length > PASTED_TEXT_CHARACTER_LIMIT) {
-									// Delegate handling of large text pastes to the parent component.
-									eventDispatch('paste', { event });
-									event.preventDefault();
-									return true;
-								}
-
-								// Workaround for mobile WebViews that strip line breaks when pasting from
-								// clipboard suggestions (e.g., Gboard clipboard history).
-								const isMobile = /Android|iPhone|iPad|iPod|Windows Phone/i.test(
-									navigator.userAgent
-								);
-								const isWebView =
-									typeof window !== 'undefined' &&
-									(/wv/i.test(navigator.userAgent) || // Standard Android WebView flag
-										(navigator.userAgent.includes('Android') &&
-											!navigator.userAgent.includes('Chrome')) || // Other generic Android WebViews
-										(navigator.userAgent.includes('Safari') &&
-											!navigator.userAgent.includes('Version'))); // iOS WebView (in-app browsers)
-
-								if (isMobile && isWebView && plainText.includes('\n')) {
-									// Manually deconstruct the pasted text and insert it with hard breaks
-									// to preserve the multi-line formatting.
-									const { state, dispatch } = view;
-									const { from, to } = state.selection;
-
-									const lines = plainText.split('\n');
-									const nodes = [];
-
-									lines.forEach((line, index) => {
-										if (index > 0) {
-											nodes.push(state.schema.nodes.hardBreak.create());
-										}
-										if (line.length > 0) {
-											nodes.push(state.schema.text(line));
-										}
-									});
-
-									const fragment = Fragment.fromArray(nodes);
-									const tr = state.tr.replaceWith(from, to, fragment).setMeta('paste', true);
-									dispatch(tr.scrollIntoView());
-									event.preventDefault();
-									return true;
-								}
-								// Let ProseMirror handle normal text paste in non-problematic environments.
-								return false;
-							}
-
-							// Delegate image paste handling to the parent component.
-							const hasImageFile = Array.from(event.clipboardData.files).some((file) =>
-								file.type.startsWith('image/')
-							);
-							// Fallback for cases where an image is in dataTransfer.items but not clipboardData.files.
-							const hasImageItem = Array.from(event.clipboardData.items).some((item) =>
-								item.type.startsWith('image/')
-							);
-
-							const hasFile = Array.from(event.clipboardData.files).length > 0;
-
-							if (hasImageFile || hasImageItem || hasFile) {
-								eventDispatch('paste', { event });
-								event.preventDefault();
-								return true;
-							}
-						}
-						// For all other cases, let ProseMirror perform its default paste behavior.
-						view.dispatch(view.state.tr.scrollIntoView());
-						return false;
-					},
-					copy: (view, event: ClipboardEvent) => {
-						if (!event.clipboardData) return false;
-						if (richText) return false; // Let ProseMirror handle normal copy in rich text mode
-
-						const { state } = view;
-						const { from, to } = state.selection;
-
-						// Only take the selected text & HTML, not the full doc
-						const plain = state.doc.textBetween(from, to, '\n');
-						const slice = state.doc.cut(from, to);
-						const html = editor.schema ? editor.getHTML(slice) : editor.getHTML(); // depending on your editor API
-
-						event.clipboardData.setData('text/plain', plain);
-						event.clipboardData.setData('text/html', html);
-
-						event.preventDefault();
+						onSubmit?.();
 						return true;
 					}
+					return false;
+				},
+				handlePaste: (_view, event) => {
+					onPaste?.(event);
+					return event.defaultPrevented;
 				}
 			},
-			onBeforeCreate: ({ editor }) => {
-				if (files) {
-					editor.storage.files = files;
-				}
-			},
-			onSelectionUpdate: (event) => {
-				formattingDismissed = false;
-				onSelectionUpdate(event);
-			},
-			onBlur: () => {
-				// Force-hide floating menus when editor loses focus.
-				// shouldShow alone isn't enough because it only runs on transactions.
-				if (bubbleMenuElement) {
-					bubbleMenuElement.style.visibility = 'hidden';
-					bubbleMenuElement.style.opacity = '0';
-				}
-				if (floatingMenuElement) {
-					floatingMenuElement.style.visibility = 'hidden';
-					floatingMenuElement.style.opacity = '0';
-				}
-			},
-			enableInputRules: richText && autoFormat,
-			enablePasteRules: richText && autoFormat
+			onUpdate: ({ editor: current }) => {
+				const html = current.getHTML();
+				const md = htmlToEchoMarkdown(html);
+				lastEmittedMd = md;
+				onChange?.({ html, md, json: current.getJSON() });
+			}
 		});
-
-		if (messageInput) {
-			selectTemplate();
-		}
 	});
 
 	onDestroy(() => {
-		destroyed = true;
-		if (pendingUpdate) {
-			cancelAnimationFrame(pendingUpdate);
-		}
-
-		if (editor) {
-			editor.destroy();
-			editor = null;
-		}
+		editor?.destroy();
+		editor = null;
 	});
-
-	$: if (value !== null && editor && !collaboration) {
-		onValueChange();
-	}
-
-	const onValueChange = () => {
-		if (!editor) return;
-
-		if (value !== '' && value === jsonValue) return;
-
-		const editorJsonValue = editor.getJSON();
-		const htmlValue = editor.getHTML();
-		let mdValue = turndownService
-			.turndown(
-				(preserveBreaks ? htmlValue.replace(/<p><\/p>/g, '<br/>') : htmlValue).replace(
-					/ {2,}/g,
-					(m) => m.replace(/ /g, '\u00a0')
-				)
-			)
-			.replace(/\u00a0/g, ' ');
-
-		if (value === '') {
-			editor.commands.clearContent(); // Clear content if value is empty
-			selectTemplate();
-
-			return;
-		}
-
-		if (json) {
-			if (!equalEditorJSON(value, editorJsonValue)) {
-				editor.commands.setContent(value);
-				selectTemplate();
-			}
-		} else {
-			if (raw) {
-				if (value !== htmlValue) {
-					editor.commands.setContent(value);
-					selectTemplate();
-				}
-			} else {
-				if (value !== mdValue) {
-					editor.commands.setContent(
-						preserveBreaks
-							? value
-							: marked.parse(value.replaceAll(`\n<br/>`, `<br/>`), {
-									breaks: false
-								})
-					);
-
-					selectTemplate();
-				}
-			}
-		}
-	};
 </script>
 
-<svelte:window
-	on:scroll|capture={(event) => {
-		const target = event.target;
-		if (element && target instanceof Node && (target.contains(element) || element.contains(target)))
-			formattingDismissed = true;
-	}}
-/>
+<div class="w-full {className}">
+	{#if richText && showFormattingToolbar && editor}
+		<div class="mb-1 flex flex-wrap items-center gap-1 border-b border-gray-200/70 pb-1 text-xs dark:border-gray-700/70">
+			<button type="button" onclick={() => editor?.chain().focus().toggleBold().run()} class="rounded px-1.5 py-0.5 font-semibold hover:bg-gray-100 dark:hover:bg-gray-800">B</button>
+			<button type="button" onclick={() => editor?.chain().focus().toggleItalic().run()} class="rounded px-1.5 py-0.5 italic hover:bg-gray-100 dark:hover:bg-gray-800">I</button>
+			<button type="button" onclick={() => editor?.chain().focus().toggleCode().run()} class="rounded px-1.5 py-0.5 font-mono hover:bg-gray-100 dark:hover:bg-gray-800">&lt;/&gt;</button>
+			<button type="button" onclick={() => editor?.chain().focus().toggleBulletList().run()} class="rounded px-1.5 py-0.5 hover:bg-gray-100 dark:hover:bg-gray-800">•</button>
+		</div>
+	{/if}
 
-{#if richText && showFormattingToolbar}
-	<div
-		bind:this={bubbleMenuElement}
-		hidden={formattingDismissed}
-		id="bubble-menu"
-		class="p-0"
-		style="visibility: hidden; opacity: 0; position: absolute; z-index: 9999;"
-	>
-		<FormattingButtons {editor} />
-	</div>
+	{#if richText}
+		<div bind:this={editorEl} class="echo-tiptap-editor w-full text-sm text-gray-900 dark:text-gray-100"></div>
+	{:else}
+		<textarea
+			bind:this={textareaEl}
+			{id}
+			{name}
+			value={plainText}
+			{placeholder}
+			disabled={!editable}
+			rows="1"
+			oninput={handlePlainInput}
+			onkeydown={handlePlainKeydown}
+			onpaste={(e) => onPaste?.(e)}
+			class="w-full resize-none bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-400 disabled:opacity-50 dark:text-gray-100"
+		></textarea>
+	{/if}
+</div>
 
-	<div
-		bind:this={floatingMenuElement}
-		hidden={formattingDismissed}
-		id="floating-menu"
-		class="p-0"
-		style="visibility: hidden; opacity: 0; position: absolute; z-index: 9999;"
-	>
-		<FormattingButtons {editor} />
-	</div>
-{/if}
-
-<div
-	bind:this={element}
-	dir="auto"
-	class="relative w-full min-w-full {className} {!editable ? 'cursor-not-allowed' : ''}"
-/>
-
-{#if dragHandle && editor && editable}
-	<BlockHandle {editor} />
-{/if}
+<style>
+	.echo-tiptap-editor :global(p.is-editor-empty:first-child::before) {
+		color: rgb(156 163 175);
+		content: attr(data-placeholder);
+		float: left;
+		height: 0;
+		pointer-events: none;
+	}
+	.echo-tiptap-editor :global(.echo-mention) {
+		border-radius: 0.375rem;
+		background-color: rgb(99 102 241 / 0.14);
+		color: rgb(79 70 229);
+		padding: 0.05rem 0.3rem;
+		font-weight: 500;
+	}
+	:global(.dark) .echo-tiptap-editor :global(.echo-mention) {
+		background-color: rgb(129 140 248 / 0.22);
+		color: rgb(199 210 254);
+	}
+</style>

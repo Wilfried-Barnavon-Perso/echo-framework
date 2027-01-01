@@ -1,118 +1,64 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
-	import { settings } from '$lib/stores';
-	import { goto } from '$app/navigation';
-	import type { Writable } from 'svelte/store';
-	import type { i18n as i18nType } from 'i18next';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import Dropdown from '$lib/components/common/Dropdown.svelte';
-	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
-	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import DocumentArrowDown from '$lib/components/icons/DocumentArrowDown.svelte';
-	import DocumentArrowUp from '$lib/components/icons/DocumentArrowUp.svelte';
-	import Link from '$lib/components/icons/Link.svelte';
-	import Pencil from '$lib/components/icons/Pencil.svelte';
-
-	type SplitCreateAction = {
+	interface SecondaryAction {
 		id: string;
 		label: string;
-		href?: string;
-		onClick?: () => void | Promise<void>;
-		visible?: boolean;
-	};
+		onclick: () => void;
+	}
 
-	export let actions: SplitCreateAction[] = [];
-	export let label = 'Create';
+	let {
+		label = '',
+		actions = [],
+		onPrimary
+	}: {
+		label?: string;
+		actions?: SecondaryAction[];
+		onPrimary?: () => void;
+	} = $props();
 
-	const i18n = getContext<Writable<i18nType>>('i18n');
-
-	let showMenu = false;
-	$: visibleActions = actions.filter((action) => action.visible ?? true);
-	$: primaryAction =
-		visibleActions.find((action) => action.id.endsWith('-new')) ?? visibleActions[0] ?? null;
-
-	const runAction = async (action: SplitCreateAction | null) => {
-		if (!action) return;
-		if (action.href) {
-			await goto(action.href);
-		} else {
-			await action.onClick?.();
-		}
-	};
-
-	const getActionIcon = (id: string) => {
-		if (id.endsWith('-new')) return Pencil;
-		if (id.includes('-import-link')) return Link;
-		if (id.includes('-import')) return DocumentArrowUp;
-		if (id.includes('-export')) return DocumentArrowDown;
-		return Pencil;
-	};
+	let menuOpen = $state(false);
 </script>
 
-{#if visibleActions.length === 1}
+<div class="relative inline-flex items-stretch rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
 	<button
-		class="focus-ring ml-1 rounded-lg bg-gray-50 px-2.5 py-1 text-xs text-gray-900 transition ring-1 ring-gray-200 hover:bg-gray-100 dark:bg-gray-850 dark:text-gray-100 dark:ring-gray-800 dark:hover:bg-gray-800"
 		type="button"
-		on:click={() => {
-			runAction(primaryAction);
-		}}
+		onclick={() => onPrimary?.()}
+		class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-900 hover:bg-gray-50 dark:text-gray-100 dark:hover:bg-gray-800 {actions.length > 0 ? 'rounded-l-lg' : 'rounded-lg'}"
 	>
-		{$i18n.t(label)}
+		<Icon name="plus" className="size-3.5" />
+		<span>{label}</span>
 	</button>
-{:else if visibleActions.length > 1}
-	<div
-		class="ml-1 flex overflow-hidden rounded-lg bg-gray-50 text-xs text-gray-900 transition ring-1 ring-gray-200 dark:bg-gray-850 dark:text-gray-100 dark:ring-gray-800"
-	>
+	{#if actions.length > 0}
 		<button
-			class="focus-ring px-2.5 py-1 transition hover:bg-gray-100 dark:hover:bg-gray-800"
-			on:click={() => {
-				runAction(primaryAction);
-			}}
+			type="button"
+			aria-haspopup="menu"
+			aria-expanded={menuOpen}
+			onclick={() => (menuOpen = !menuOpen)}
+			class="rounded-r-lg border-l border-gray-200 px-1.5 text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
 		>
-			{$i18n.t(label)}
+			<Icon name="chevron-down" className="size-3.5" />
 		</button>
-
-		<Dropdown bind:show={showMenu} align="end" sideOffset={6}>
-			<button
-				class="focus-ring flex items-center {($settings?.highContrastMode ?? false)
-					? 'min-w-6 justify-center'
-					: ''} border-l border-gray-200 px-1.5 py-1 transition hover:bg-gray-100 dark:border-gray-800 dark:hover:bg-gray-800"
-				aria-label={$i18n.t('Open create menu')}
+		{#if menuOpen}
+			<div
+				role="menu"
+				class="absolute right-0 top-full z-40 mt-1 min-w-40 rounded-lg border border-gray-200 bg-white p-1 shadow-lg dark:border-gray-700 dark:bg-gray-900"
 			>
-				<ChevronDown className="size-2.5" strokeWidth="2.5" />
-			</button>
-
-			<div slot="content">
-				<DropdownMenu className="min-w-[10.625rem]">
-					{#each visibleActions as action (action.id)}
-						{@const Icon = getActionIcon(action.id)}
-						{#if action.href}
-							<a
-								href={action.href}
-								on:click={(e) => {
-									showMenu = false;
-									if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
-									e.preventDefault();
-									runAction(action);
-								}}
-							>
-								<Icon className="size-3.5" />
-								<span class="self-center truncate">{action.label}</span>
-							</a>
-						{:else}
-							<button
-								on:click={async () => {
-									await action.onClick?.();
-									showMenu = false;
-								}}
-							>
-								<Icon className="size-3.5" />
-								<span class="self-center truncate">{action.label}</span>
-							</button>
-						{/if}
-					{/each}
-				</DropdownMenu>
+				{#each actions as act (act.id)}
+					<button
+						type="button"
+						role="menuitem"
+						onclick={() => {
+							menuOpen = false;
+							act.onclick();
+						}}
+						class="flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800"
+					>
+						{act.label}
+					</button>
+				{/each}
 			</div>
-		</Dropdown>
-	</div>
-{/if}
+		{/if}
+	{/if}
+</div>

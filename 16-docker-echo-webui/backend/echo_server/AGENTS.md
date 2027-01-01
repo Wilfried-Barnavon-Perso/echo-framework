@@ -6,7 +6,7 @@
 
 ### Étage 0 — Contrats, Constantes & Environnement
 - `__init__.py` (`v7.0.0.1`) : package racine `echo_server`.
-- `constants.py` (`v7.0.0.1`) : structures immuables SSOT (`AUTH`, `LIMITS`, `LOCKED_403_ROUTES`, `ERROR_MESSAGES`, `SECURITY_HEADERS`, `STATIC_MIME_TYPES`, `USER_PERMISSIONS_DEFAULTS`).
+- `constants.py` (`v7.0.0.2`) : structures immuables SSOT (`AUTH`, `LIMITS`, `LOCKED_403_ROUTES`, `ERROR_MESSAGES`, `SECURITY_HEADERS`, `STATIC_MIME_TYPES`, `USER_PERMISSIONS_DEFAULTS`).
 - `env.py` (`v7.0.0.1`) : variables d'environnement (`UI_VERSION`, SSO `X-Echo-Sso-Secret`, `ECHO_MAX_USERS=0`, OTel, cookies, chemins).
 - `config.py` (`v7.0.0.1`) : configuration runtime persistée via `HostConfig` et `/api/config`.
 
@@ -26,13 +26,13 @@
 - `telemetry_otel.py` (`v7.0.0.1`) : instrumentation OpenTelemetry conditionnelle (`ENABLE_OTEL`).
 - `auth.py` (`v7.0.0.1`) : Forward Auth SSO HMAC, JWT HS256 (`delegated_chat`), `_REVOKED_JTI_CACHE`, `get_user_for_mfa_verification`, quota `ECHO_MAX_USERS`.
 - `auth_service.py` (`v7.0.0.1`) : logique métier `auths`, `sessions` (PKCE S256), `mfa` (PyOTP/Fernet) et `users`.
-- `chats_service.py` (`v7.0.0.1`) : `bounded_chat_view` (`1 MiB`), `filter_chat_params`, `delete_{all_user_chats,single_chat,folder_with_tasks}`, `clone_or_fork_chat`, `verify_folder_access_update`.
+- `chats_service.py` (`v7.0.0.2`) : `bounded_chat_view` (`1 MiB`), `filter_chat_params`, `delete_{all_user_chats,single_chat,folder_with_tasks}`, `clone_or_fork_chat` (garde canal HTTP 400), `verify_folder_access_update`.
 - `workspace_service.py` (`v7.0.0.1`) : `verify_profile_image_url`, `invoke_mcp_app_rpc`, `render_office_preview`, `split_audio_with_ffmpeg`, `run_fast_track_completion`.
 
 ### Étage 3 — Transport ASGI & Routeurs REST `/api/v1/*` (`SD3.2a` + `SD3.2b`)
 - `middlewares.py` (`v7.0.0.1`) : middlewares Pure ASGI et `SPAStaticFiles`.
-- `app.py` (`v7.0.0.2`) : `create_app()`, `lifespan` (`scheduler_worker_loop`), `HostRuntime.register`, sondes, `18` routeurs `/api/v1/*`, `echo_mount`, statiques.
-- `echo_mount.py` (`v7.0.0.1`) : `18` routeurs `/echo/v1/*` (`19` préfixes), `echo_audio`, modèles/inférence/tâches et relais LAN `WS /ws/edge-embed`.
+- `app.py` (`v7.0.0.3`) : `create_app()`, `lifespan` (`scheduler_worker_loop`), `HostRuntime.register`, sondes, `18` routeurs `/api/v1/*`, `echo_mount`, statiques (`/static/{asset_path}` avec replis `build/static`, branding, `custom.css` `200`).
+- `echo_mount.py` (`v7.0.0.2`) : `18` routeurs `/echo/v1/*` (`19` préfixes), `echo_audio`, modèles/inférence (gardes HTTP `400`/`503` JSON), tâches et relais LAN `WS /ws/edge-embed`.
 - `routers/__init__.py` (`v7.0.0.2`) : exports des `18` routeurs REST `/api/v1/*`.
 - `routers/auths.py` (`v7.0.0.1`) : `23` routes `/api/v1/auths/*` (`8×403` SSO, `/signout` `200`).
 - `routers/sessions.py` (`v7.0.0.1`) : `8` routes PKCE loopback.

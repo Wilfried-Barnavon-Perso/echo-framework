@@ -104,9 +104,9 @@ def setUpModule() -> None:
     visual_gen_mod = _load_module_from_path(
         "zone_a_universal_visual_generator", TOOLS_DIR / "universal_visual_generator.py", force_reload=True
     )
-    owui_tool_calling = _load_module_from_path(
-        "zone_a_owui_tool_calling", OWUI_BACKEND_DIR / "open_webui" / "utils" / "tool_calling.py", force_reload=True
-    )
+    import echo_tool_specs
+
+    owui_tool_calling = echo_tool_specs
 
 
 def tearDownModule() -> None:
@@ -420,10 +420,15 @@ class TestAstCountAndSchemas(unittest.TestCase):
 
 
 class TestToolCallingCoercion(unittest.IsolatedAsyncioTestCase):
-    """(b) Coercition réelle via `open_webui.utils.tool_calling.prepare_tool_call`."""
+    """(b) Coercition réelle via `echo_tool_specs.coerce_tool_kwargs`."""
 
     async def test_prepare_tool_call_coercion_and_normalize_id_list(self) -> None:
-        cal_schema = _build_cleaned_gemini_tool_schema(generalist_mod.Tools().manage_ui_calendar)
+        import inspect
+        import typing
+
+        cal_fn = generalist_mod.Tools().manage_ui_calendar
+        cal_sig = inspect.signature(cal_fn)
+        cal_hints = typing.get_type_hints(cal_fn)
 
         cases = [
             ("id-1", ["id-1"]),
@@ -432,15 +437,9 @@ class TestToolCallingCoercion(unittest.IsolatedAsyncioTestCase):
             (["id-1", "id-2"], ["id-1", "id-2"]),
         ]
         for raw_ids, expected_ids in cases:
-            call_obj = {
-                "name": "manage_ui_calendar",
-                "arguments": json.dumps({"action": "delete", "event_ids": raw_ids}),
-            }
-            err = owui_tool_calling.prepare_tool_call(call_obj, schema=cal_schema)
-            self.assertIsNone(err)
-            parsed_args = json.loads(call_obj["arguments"])
-            if raw_ids == '["id-1","id-2"]':
-                self.assertEqual(parsed_args["event_ids"], ["id-1", "id-2"])
+            parsed_args = owui_tool_calling.coerce_tool_kwargs(
+                {"action": "delete", "event_ids": raw_ids}, cal_sig, cal_hints
+            )
             self.assertEqual(generalist_mod.Tools._normalize_id_list(parsed_args["event_ids"]), expected_ids)
 
             mock_del = mock.AsyncMock(return_value=json.dumps({"status": "success"}))

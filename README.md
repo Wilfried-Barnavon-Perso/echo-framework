@@ -3,17 +3,16 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
 
-  # 🧠 ECHO Framework v6.69.18
+  # 🧠 ECHO Framework v7.0.0
 
-  **Self-Hosted, Multi-Engine Agentic AI Workspace on Top of Open WebUI**
+  **Sovereign, Self-Hosted, Multi-Engine Agentic AI Workspace (100% Apache 2.0)**
 
-  [![Version](https://img.shields.io/badge/version-6.69.18-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
-  [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
+  [![Version](https://img.shields.io/badge/version-7.0.0-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
   [![Engines](https://img.shields.io/badge/Engines-Ollama%20%7C%20OpenAI--Compat%20%7C%20Gemini-0ea5e9.svg)](#supported-engines)
   [![Docs](https://img.shields.io/badge/Docs-docs.echo--ai.eu-6366f1.svg)](https://docs.echo-ai.eu)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](LICENSE)
 
-  <sub>Dual licensing: ECHO components under **Apache License 2.0** (`LICENSE`) • `16-docker-echo-webui/` interface derived under **Open WebUI License** (default cap of 50 max users) • Attributions: `NOTICE`.</sub>
+  <sub>Entire repository licensed under **Apache License 2.0** (`LICENSE`) — sovereign FastAPI `echo_server` backend (Python 3.14) and Svelte 5 Runes `ECHO-UI` SPA with no upstream user cap • Attributions: `NOTICE`.</sub>
 
   *Bring your own local or cloud models — add sandboxed execution, MCP tooling, persistent memory, and multi-agent orchestration.*
 </div>
@@ -22,7 +21,7 @@
 
 ## 👋 What is ECHO?
 
-**ECHO** (Operational Heuristic Cognitive Space) turns Open WebUI into a **self-hosted, hardened agentic workspace**.
+**ECHO** (Operational Heuristic Cognitive Space) is a **100% Apache 2.0, self-hosted, hardened agentic workspace** powered by its sovereign FastAPI backend (`echo_server`) and Svelte 5 Runes SPA (`ECHO-UI`).
 
 It is **engine-agnostic**: run fully locally on **Ollama**, connect **any OpenAI-compatible API**, or plug in **Google Gemini** (AI Studio, Vertex AI, Code Assist) — and mix them across tiers through a single orchestrator (`EchoEngineRouter`). No vendor lock-in and no paid subscription are required.
 
@@ -162,7 +161,7 @@ curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framew
 - 🗺️ **[System Mapping & Agent Governance](AGENTS.md)**
 - 🔢 **[Versioning Policy](VERSIONING.md)**
 - ⚠️ **[AI Act Risk Register (RISK.md)](RISK.md)**
-- 📜 **[Apache 2.0 License](LICENSE)** • **[Attributions & Dual Licensing (NOTICE)](NOTICE)** • **[Open Source Credits](CREDITS.md)**
+- 📜 **[Apache 2.0 License](LICENSE)** • **[Third-Party Attributions (NOTICE)](NOTICE)** • **[Open Source Credits](CREDITS.md)**
 
 ---
 

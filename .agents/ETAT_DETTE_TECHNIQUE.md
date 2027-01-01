@@ -8,8 +8,10 @@ Ce document recense les 6 chantiers architecturaux suivis depuis l'audit d'assai
 | 2 | Fusion Cognition dans `/echo/v1/wm/ws` & fin du polling SQLite `0.25s` | **Résolu (`v6.21.10`)** |
 | 3 | Souveraineté MPSI Offline WebGPU & vendor-assets (`src/lib/stores/echo/index.ts`, `echo_assets.py`) | **Partiellement résolu (`v6.6.12` / `v6.48.1`)** |
 | 4 | Hygiène mémoire longue durée Backend (Verrous, Clients HTTP, Pagination Qdrant) | **Résolu (`v6.21.10` / `v6.63.1` / `v6.65.3`)** |
-| 5 | Nettoyage profond du tunnel amont Open WebUI & Modales UX | **Quasi résolu — Hard Fork Lots 1–5 clôturés (`v6.68.18`–`v6.68.28`), reliquats Zone B mineurs** |
+| 5 | Nettoyage profond du tunnel amont Open WebUI & Modales UX | **Résolu (`v7.0.0` — Bascule atomique `V7-16`, `0` Open WebUI, 100 % Apache 2.0)** |
 | 6 | Vigile Sémantique Pré-Outil Conditionnel (Étage 2 MPSI) | **En réserve** |
+
+> **Clôture ECHO `v7.0.0` (`Lot V7-16`, `dev_v7`) :** Open WebUI intégralement supprimé (`backend/open_webui/`, ancienne Zone B `src/`, `UPSTREAM_LOCK.json`, `LICENSE_HISTORY`, `pyproject.toml`, `25` paquets pip ORM/Socket.IO/Redis/LangChain). Stack souveraine 100 % `SPDX-License-Identifier: Apache-2.0` sur Python `3.14` (`echo_server/` + `echo_host_store.py v7.0.0.9`) et Svelte 5 Runes (`src/`, `UI_VERSION = 7.0.0.1`, build Vite `4096` Mo). Audit `ci/audit_kiss_ssot.py` (`v7.0.0.8`) : Passes `#1..#16` (`audit_zero_open_webui_references` active, `0` violation). Retrait des 4 suites de test 100 % legacy OWUI (`test_owui_perf_backports.py`, `test_owui_security_and_critical_backports.py`, `test_echo_channel_automations.py`, `test_webui_incremental_models.py`). Correctifs réels capturés en clôture : garde HTTP 400 clone canal (`chats_service.py v7.0.0.2` / `constants.py v7.0.0.2`) et exclusion SQL `is_channel != 1` (`echo_host_store.py v7.0.0.9`).
 
 ---
 

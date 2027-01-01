@@ -244,45 +244,38 @@ class TestHardForkLot5EchoUiApache2(unittest.TestCase):
         side_chat_src = (WEBUI_SRC / "lib" / "components" / "echo" / "EchoSideChatTab.svelte").read_text(encoding="utf-8")
         self.assertIn("bind:autoScroll", side_chat_src)
 
-        file_item_modal_src = (
-            WEBUI_SRC / "lib" / "components" / "common" / "FileItemModal.svelte"
-        ).read_text(encoding="utf-8")
-        self.assertIn("echo.codex.office_preview_truncated", file_item_modal_src)
-
-        knowledge_src = (
-            WEBUI_SRC / "lib" / "components" / "workspace" / "Models" / "Knowledge.svelte"
-        ).read_text(encoding="utf-8")
-        self.assertNotIn('href="/workspace/knowledge"', knowledge_src)
-
     def test_layout_registers_host_components_dip(self) -> None:
         layout_src = (WEBUI_SRC / "routes" / "(app)" / "+layout.svelte").read_text(encoding="utf-8")
         self.assertIn("registerEchoHostComponents({", layout_src)
-        for key in ("Markdown", "Messages", "NativeDesktop", "AutomationModal"):
-            self.assertRegex(layout_src, rf"\b{key}:\s*EchoHost{key}\b")
+        for key in ("Markdown", "Messages", "NativeDesktop", "AutomationModal", "RichTextInput"):
+            self.assertRegex(layout_src, rf"\b{key}\s*:")
 
-    def test_v6_legal_invariants_and_zone_b_untouched(self) -> None:
-        self.assertTrue((WEBUI_ROOT / "LICENSE").is_file())
-        self.assertTrue((WEBUI_ROOT / "LICENSE_HISTORY").is_file())
+    def test_v7_legal_invariants_and_full_apache2_src(self) -> None:
+        self.assertFalse((WEBUI_ROOT / "LICENSE").exists())
+        self.assertFalse((WEBUI_ROOT / "LICENSE_HISTORY").exists())
+        self.assertFalse((WEBUI_ROOT / "UPSTREAM_LOCK.json").exists())
         self.assertTrue((ROOT / "NOTICE").is_file())
+        self.assertTrue((ROOT / "LICENSE").is_file())
 
-        auths_src = (WEBUI_ROOT / "backend" / "open_webui" / "routers" / "auths.py").read_text(encoding="utf-8")
-        self.assertRegex(auths_src, r"\bECHO_MAX_USERS\s*=\s*50\b")
+        env_src = (WEBUI_ROOT / "backend" / "echo_server" / "env.py").read_text(encoding="utf-8")
+        self.assertIn("ECHO_MAX_USERS", env_src)
+        self.assertNotRegex(env_src, r"\bECHO_MAX_USERS\s*=\s*50\b")
 
-        zone_b_files = (
-            WEBUI_SRC / "lib" / "components" / "chat" / "ChatTabs" / "NativeDesktop.svelte",
-            WEBUI_SRC / "lib" / "components" / "chat" / "ChatTabs" / "FrameCanvas.svelte",
-            WEBUI_SRC / "lib" / "components" / "chat" / "ChatTabs" / "DesktopAudio.svelte",
-            WEBUI_SRC / "routes" / "(app)" / "workspace" / "skills" / "+page.svelte",
-            WEBUI_SRC / "routes" / "(app)" / "admin" / "settings" / "+page.svelte",
-            WEBUI_SRC / "lib" / "utils" / "windowedHistory.test.ts",
-        )
-        for zbf in zone_b_files:
-            self.assertTrue(zbf.is_file(), f"Fichier Zone B manquant : {zbf}")
-            content = zbf.read_text(encoding="utf-8")
-            self.assertNotIn(
+        for rel in (
+            "lib/components/desktop/NativeDesktop.svelte",
+            "lib/components/desktop/FrameCanvas.svelte",
+            "lib/components/desktop/DesktopAudio.svelte",
+            "routes/(app)/workspace/skills/+page.svelte",
+            "routes/(app)/admin/settings/+page.svelte",
+            "lib/__tests__/windowedHistory.test.ts",
+        ):
+            fp = WEBUI_SRC / rel
+            self.assertTrue(fp.is_file(), f"Fichier V7 manquant : {fp}")
+            content = fp.read_text(encoding="utf-8")
+            self.assertIn(
                 "SPDX-License-Identifier: Apache-2.0",
                 content,
-                f"SPDX Apache 2.0 interdit sur Zone B : {zbf.relative_to(ROOT)}",
+                f"SPDX Apache 2.0 requis en V7 : {fp.relative_to(ROOT)}",
             )
 
     def test_package_lock_transitive_closure_npm10_ci(self) -> None:

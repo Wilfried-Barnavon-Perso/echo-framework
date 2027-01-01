@@ -1,32 +1,37 @@
-export const acquireWakeLock = () => {
-	if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return () => {};
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-	let lock: WakeLockSentinel | null = null;
-	let stopped = false;
-	let pending = false;
+let activeSentinel: WakeLockSentinel | null = null;
 
-	const request = async () => {
-		if (stopped || pending || (lock && !lock.released) || document.visibilityState !== 'visible')
-			return;
-		pending = true;
-		try {
-			const acquired = await navigator.wakeLock.request('screen');
-			// Cleanup can run while the browser is still granting the lock.
-			if (stopped) await acquired.release();
-			else lock = acquired;
-		} catch (error) {
-			console.log('Wake Lock request failed:', error);
-		} finally {
-			pending = false;
-		}
-	};
+export async function acquireWakeLock(): Promise<WakeLockSentinel | null> {
+	if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
+		return null;
+	}
+	if (activeSentinel && !activeSentinel.released) {
+		return activeSentinel;
+	}
+	try {
+		const sentinel = await navigator.wakeLock.request('screen');
+		activeSentinel = sentinel;
+		sentinel.addEventListener('release', () => {
+			if (activeSentinel === sentinel) {
+				activeSentinel = null;
+			}
+		});
+		return sentinel;
+	} catch {
+		return null;
+	}
+}
 
-	document.addEventListener('visibilitychange', request);
-	void request();
-	return () => {
-		stopped = true;
-		document.removeEventListener('visibilitychange', request);
-		void lock?.release().catch((error) => console.log('Wake Lock release failed:', error));
-		lock = null;
-	};
-};
+export async function releaseWakeLock(): Promise<void> {
+	const sentinel = activeSentinel;
+	activeSentinel = null;
+	if (!sentinel || sentinel.released) return;
+	try {
+		await sentinel.release();
+	} catch {
+		// Ignore wake lock release errors when document is already inactive.
+	}
+}

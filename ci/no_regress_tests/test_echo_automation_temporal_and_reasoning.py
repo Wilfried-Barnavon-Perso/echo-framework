@@ -14,7 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -53,7 +53,7 @@ def _install_open_webui_stubs() -> None:
     mod_root = types.ModuleType("open_webui")
     mod_root.__path__ = []
 
-    mod_constants = types.ModuleType("open_webui.constants")
+    mod_constants = types.ModuleType("echo_server.constants")
     mod_constants.ERROR_MESSAGES = SimpleNamespace(DEFAULT=lambda err="": str(err))
 
     mod_events = types.ModuleType("open_webui.events")
@@ -137,7 +137,7 @@ def _install_open_webui_stubs() -> None:
     mod_utils = types.ModuleType("open_webui.utils")
     mod_utils.__path__ = []
 
-    mod_auth_u = types.ModuleType("open_webui.utils.auth")
+    mod_auth_u = types.ModuleType("echo_server.auth")
     mod_auth_u.create_token = lambda *args, **kwargs: "dummy-token"
 
     mod_misc_u = types.ModuleType("open_webui.utils.misc")
@@ -170,14 +170,14 @@ def _install_open_webui_stubs() -> None:
     mod_chat_id_u = types.ModuleType("open_webui.utils.chat_id")
     mod_chat_id_u.is_saved_chat_id = lambda *args, **kwargs: True
 
-    mod_echo = types.ModuleType("open_webui.echo")
+    mod_echo = types.ModuleType("echo_server.echo")
     mod_echo.__path__ = []
-    mod_echo_runtime = types.ModuleType("open_webui.echo.runtime")
+    mod_echo_runtime = types.ModuleType("echo_server.echo.runtime")
     mod_echo_runtime.ensure_echo_sys_path = lambda: str(LIBS_DIR)
 
     for name, mod in (
         ("open_webui", mod_root),
-        ("open_webui.constants", mod_constants),
+        ("echo_server.constants", mod_constants),
         ("open_webui.events", mod_events),
         ("open_webui.internal", mod_internal),
         ("open_webui.internal.db", mod_internal_db),
@@ -193,7 +193,7 @@ def _install_open_webui_stubs() -> None:
         ("open_webui.tools", mod_tools),
         ("open_webui.tools.builtin", mod_builtin),
         ("open_webui.utils", mod_utils),
-        ("open_webui.utils.auth", mod_auth_u),
+        ("echo_server.auth", mod_auth_u),
         ("open_webui.utils.misc", mod_misc_u),
         ("open_webui.utils.models", mod_models_u),
         ("open_webui.utils.recurrence", mod_recurrence_u),
@@ -202,8 +202,8 @@ def _install_open_webui_stubs() -> None:
         ("open_webui.utils.terminals", mod_terminals_u),
         ("open_webui.utils.channels", mod_channels_u),
         ("open_webui.utils.chat_id", mod_chat_id_u),
-        ("open_webui.echo", mod_echo),
-        ("open_webui.echo.runtime", mod_echo_runtime),
+        ("echo_server.echo", mod_echo),
+        ("echo_server.echo.runtime", mod_echo_runtime),
     ):
         sys.modules[name] = mod
 
@@ -243,117 +243,6 @@ class _FakeSSEResponse:
     async def aiter_bytes(self):
         for chunk in self._chunks:
             yield chunk
-
-
-class TestAutomationPromptVariables(unittest.IsolatedAsyncioTestCase):
-    """Vérifie _build_automation_prompt_variables et _build_chat_completion_form_data."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.automations_mod = _load_module_from_file(
-            "open_webui.utils.automations",
-            OWUI_BACKEND_DIR / "open_webui" / "utils" / "automations.py",
-        )
-
-    def test_valid_user_timezone_and_identity_fields(self) -> None:
-        tz_paris = timezone(timedelta(hours=2))
-        fixed_utc = datetime(2026, 7, 15, 10, 30, 45, tzinfo=timezone.utc)
-
-        class _FixedDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed_utc.astimezone(tz) if tz is not None else fixed_utc
-
-        user = SimpleNamespace(
-            name="Alice",
-            email="alice@example.com",
-            timezone="Europe/Paris",
-            info={},
-        )
-        with (
-            mock.patch.object(self.automations_mod, "_resolve_tz", return_value=tz_paris),
-            mock.patch.object(self.automations_mod, "datetime", _FixedDatetime),
-        ):
-            variables = self.automations_mod._build_automation_prompt_variables(user)
-
-        self.assertEqual(variables["{{CURRENT_TIMEZONE}}"], "Europe/Paris")
-        self.assertRegex(variables["{{CURRENT_DATETIME}}"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
-        self.assertEqual(variables["{{CURRENT_DATETIME}}"], "2026-07-15 12:30:45")
-        self.assertEqual(variables["{{CURRENT_DATE}}"], "2026-07-15")
-        self.assertEqual(variables["{{CURRENT_TIME}}"], "12:30:45")
-        self.assertEqual(variables["{{CURRENT_WEEKDAY}}"], "Wednesday")
-        self.assertEqual(variables["{{USER_NAME}}"], "Alice")
-        self.assertEqual(variables["{{USER_EMAIL}}"], "alice@example.com")
-
-    def test_invalid_user_timezone_falls_back_to_tz_env(self) -> None:
-        user = SimpleNamespace(
-            name="Bob",
-            email="bob@example.com",
-            timezone="Mars/Olympus_Mons",
-            info=None,
-        )
-        with (
-            mock.patch.object(self.automations_mod, "_resolve_tz", return_value=None),
-            mock.patch.dict(os.environ, {"TZ": "UTC"}, clear=False),
-        ):
-            variables = self.automations_mod._build_automation_prompt_variables(user)
-
-        self.assertEqual(variables["{{CURRENT_TIMEZONE}}"], "UTC")
-        self.assertRegex(variables["{{CURRENT_DATETIME}}"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
-
-    def test_user_location_included_only_when_present(self) -> None:
-        user_with_loc = SimpleNamespace(
-            name="Alice",
-            email="alice@example.com",
-            timezone="UTC",
-            info={"location": "Lyon, FR"},
-        )
-        user_without_loc = SimpleNamespace(
-            name="Alice",
-            email="alice@example.com",
-            timezone="UTC",
-            info={},
-        )
-        with mock.patch.object(self.automations_mod, "_resolve_tz", return_value=timezone.utc):
-            vars_with = self.automations_mod._build_automation_prompt_variables(user_with_loc)
-            vars_without = self.automations_mod._build_automation_prompt_variables(user_without_loc)
-
-        self.assertEqual(vars_with.get("{{USER_LOCATION}}"), "Lyon, FR")
-        self.assertNotIn("{{USER_LOCATION}}", vars_without)
-
-    async def test_build_chat_completion_form_data_includes_variables(self) -> None:
-        app = SimpleNamespace(state=SimpleNamespace(MODELS={}))
-        automation = SimpleNamespace(id="auto-42", name="Daily Digest")
-        user = SimpleNamespace(
-            id="u1",
-            name="Alice",
-            email="alice@example.com",
-            timezone="Europe/Paris",
-            info={"location": "Lyon, FR"},
-            settings=SimpleNamespace(ui={"memory": False}),
-        )
-        with (
-            mock.patch.object(self.automations_mod, "_resolve_tz", return_value=timezone(timedelta(hours=2))),
-            mock.patch.object(self.automations_mod.Config, "get", new=mock.AsyncMock(return_value=None)),
-        ):
-            form_data = await self.automations_mod._build_chat_completion_form_data(
-                app=app,
-                automation=automation,
-                user=user,
-                chat_id="chat-auto-1",
-                assistant_msg_id="asst-1",
-                parent_id="user-1",
-                user_message={"id": "user-1", "role": "user", "content": "Run"},
-                prompt="Run",
-                model_id="echo-orchestrator",
-            )
-
-        self.assertIn("variables", form_data)
-        self.assertEqual(form_data["variables"]["{{CURRENT_TIMEZONE}}"], "Europe/Paris")
-        self.assertRegex(
-            form_data["variables"]["{{CURRENT_DATETIME}}"],
-            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
-        )
 
 
 class TestNewContextFilterTemporalFallback(unittest.IsolatedAsyncioTestCase):

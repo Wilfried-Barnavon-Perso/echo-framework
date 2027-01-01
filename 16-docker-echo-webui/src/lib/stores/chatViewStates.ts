@@ -1,36 +1,36 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 import { browser } from '$app/environment';
 import { v4 as uuidv4 } from 'uuid';
 import { writable } from 'svelte/store';
-import { getChatView, updateChatView } from '$lib/apis/chats/view';
-import { getEchoToken, openEchoTerminalSession } from '$lib/apis/echo';
-import { terminalRequest, type TerminalConnection } from '$lib/apis/terminal';
-import { createBrowserSession } from '$lib/apis/terminal/browser';
+import { fetchChatView, putChatView } from '$lib/apis/chatViews';
 import { isSavedChatId } from '$lib/utils/chatId';
 import {
-	deduplicateEchoDesktopTabs,
 	emptyTabs,
 	removeTab,
+	stripObsoleteEchoTabs,
 	type ChatViewState,
-	type PanelTab,
-	type PanelTabs
+	type PanelTab
 } from '$lib/components/chat/ChatTabs/tabs';
 
-export type EditorDraft = {
+export interface EditorDraft {
 	baseText: string;
-	editorJSON?: any;
+	editorJSON?: unknown;
 	text: string;
 	scrollTop: number;
 	scrollLeft: number;
 	dirty: boolean;
-};
+}
 
-type Entry = {
+export interface ChatViewEntry {
 	instanceId: string;
 	userId: string;
 	chatId: string | null;
 	state: ChatViewState;
-	drafts: Map<string, any>;
-	transient: Record<string, any>;
+	drafts: Map<string, EditorDraft>;
+	transient: Record<string, unknown>;
 	pending: Map<string, Promise<void>>;
 	revision: number;
 	persistedRevision: number;
@@ -42,34 +42,31 @@ type Entry = {
 	timer?: ReturnType<typeof setTimeout>;
 	write?: Promise<void>;
 	load?: Promise<void>;
-};
+}
 
-const entries = new Map<string, Entry>();
-const key = (userId: string, chatId: string) => JSON.stringify([userId, chatId]);
+const SAVE_DEBOUNCE_MS = 300;
+const entries = new Map<string, ChatViewEntry>();
+const entryKey = (userId: string, chatId: string) => JSON.stringify([userId, chatId]);
+
 export const chatViewChanges = writable(0);
 const notify = () => chatViewChanges.update((n) => n + 1);
 let captureActive: (() => void) | undefined;
 
-function stripObsoleteEchoTabs(panels: PanelTabs): PanelTabs {
-	let cleaned = panels;
-	for (const tab of panels.tabs) {
-		if (tab.kind === 'echo-vault' || tab.kind === 'side') {
-			cleaned = removeTab(cleaned, tab.id);
-		}
-	}
-	return deduplicateEchoDesktopTabs(cleaned);
-}
+const resolveToken = (token?: string): string =>
+	token ?? (typeof localStorage === 'undefined' ? '' : (localStorage.getItem('token') ?? ''));
 
 export function serializeChatView(state: ChatViewState): ChatViewState {
-	let panels = state.panels;
+	let panels = stripObsoleteEchoTabs(state.panels);
 	for (const tab of panels.tabs) {
 		if (
 			tab.untitled ||
-			['voice', 'preview', 'echo-vault', 'side'].includes(tab.kind) ||
+			tab.kind === 'voice' ||
+			tab.kind === 'preview' ||
 			(tab.kind === 'echo-side-chat' && !tab.sideChatId) ||
 			(tab.kind === 'terminal' && !tab.sessionId)
-		)
+		) {
 			panels = removeTab(panels, tab.id);
+		}
 	}
 	return {
 		schemaVersion: 1,
@@ -99,11 +96,14 @@ export function serializeChatView(state: ChatViewState): ChatViewState {
 	};
 }
 
-export function chatViewEntry(userId: string, chatId: string | null, temporary = false): Entry {
-	if (!browser) throw new Error('Chat views are browser-local');
-	const existing = chatId && entries.get(key(userId, chatId));
+export function getChatViewState(
+	userId: string,
+	chatId: string | null,
+	temporary = false
+): ChatViewEntry {
+	const existing = chatId ? entries.get(entryKey(userId, chatId)) : undefined;
 	if (existing) return existing;
-	const entry: Entry = {
+	const entry: ChatViewEntry = {
 		instanceId: uuidv4(),
 		userId,
 		chatId,
@@ -119,19 +119,19 @@ export function chatViewEntry(userId: string, chatId: string | null, temporary =
 		error: '',
 		sessionErrors: {}
 	};
-	entries.set(key(userId, chatId || entry.instanceId), entry);
+	entries.set(entryKey(userId, chatId || entry.instanceId), entry);
 	return entry;
 }
 
-export async function loadChatView(entry: Entry) {
-	if (!entry.persistent) return;
+export async function loadChatView(entry: ChatViewEntry, token?: string): Promise<void> {
+	if (!entry.persistent || !entry.chatId) return;
 	if (entry.load) return entry.load;
 	entry.load = (async () => {
 		try {
-			// Revalidate access even when the view is already cached. Never replace local edits.
-			const result = await getChatView(entry.chatId!);
-			if (result.state && result.state.schemaVersion !== 1)
+			const result = await fetchChatView(resolveToken(token), entry.chatId!);
+			if (result.state && result.state.schemaVersion !== 1) {
 				throw new Error('Unsupported chat view version');
+			}
 			if (!entry.loaded && result.state) {
 				entry.state = {
 					...result.state,
@@ -152,34 +152,25 @@ export async function loadChatView(entry: Entry) {
 	return entry.load;
 }
 
-export function changeChatView(entry: Entry, state = entry.state, immediate = false) {
-	entry.state = state;
-	entry.revision++;
-	clearTimeout(entry.timer);
-	if (entry.loaded && entry.persistent && !entry.promoting)
-		entry.timer = setTimeout(() => void flushChatView(entry), immediate ? 0 : 300);
-	notify();
-}
-
-export async function flushChatView(entry: Entry): Promise<void> {
-	clearTimeout(entry.timer);
-	if (!entry.loaded || !entry.persistent || entry.promoting) return;
+export async function flushChatView(entry: ChatViewEntry, token?: string): Promise<void> {
+	if (entry.timer) clearTimeout(entry.timer);
+	if (!entry.loaded || !entry.persistent || entry.promoting || !entry.chatId) return;
 	if (entry.write) return entry.write;
 	if (entry.persistedRevision >= entry.revision) return;
 	entry.write = (async () => {
 		try {
 			while (
 				entry.persistedRevision < entry.revision &&
-				entries.has(key(entry.userId, entry.chatId!))
+				entries.has(entryKey(entry.userId, entry.chatId!))
 			) {
 				const revision = entry.revision;
 				const snapshot = structuredClone(serializeChatView(entry.state));
-				await updateChatView(entry.chatId!, snapshot);
+				await putChatView(resolveToken(token), entry.chatId!, snapshot);
 				entry.persistedRevision = revision;
 				entry.error = '';
 			}
 		} catch (error) {
-			entry.error = `Layout changes not saved. ${String(error)}`;
+			entry.error = String(error);
 		} finally {
 			entry.write = undefined;
 			notify();
@@ -188,9 +179,28 @@ export async function flushChatView(entry: Entry): Promise<void> {
 	return entry.write;
 }
 
-export function updateViewTab(entry: Entry, id: string, values: Partial<PanelTab>) {
+export function saveChatViewState(
+	entry: ChatViewEntry,
+	state: ChatViewState = entry.state,
+	immediate = false,
+	token?: string
+): void {
+	entry.state = { ...state, schemaVersion: 1 };
+	entry.revision += 1;
+	if (entry.timer) clearTimeout(entry.timer);
+	if (entry.loaded && entry.persistent && !entry.promoting) {
+		entry.timer = setTimeout(() => void flushChatView(entry, token), immediate ? 0 : SAVE_DEBOUNCE_MS);
+	}
+	notify();
+}
+
+export function updateViewTab(
+	entry: ChatViewEntry,
+	id: string,
+	values: Partial<PanelTab>
+): void {
 	if (!entry.state.panels.tabs.some((tab) => tab.id === id)) return;
-	changeChatView(
+	saveChatViewState(
 		entry,
 		{
 			...entry.state,
@@ -203,118 +213,50 @@ export function updateViewTab(entry: Entry, id: string, values: Partial<PanelTab
 	);
 }
 
-export function createViewSession(
-	entry: Entry,
-	id: string,
-	connection: TerminalConnection
-): Promise<string | null> {
-	const pending = entry.pending.get(id);
-	if (pending) return pending.then(() => entry.sessionErrors[id] ?? null);
-	const tab = entry.state.panels.tabs.find((tab) => tab.id === id);
-	if (!tab) return Promise.resolve(null);
-	if (tab.kind === 'terminal' && tab.sessionId) {
-		return Promise.resolve(null);
-	}
-	delete entry.sessionErrors[id];
-	const request = (async (): Promise<string | null> => {
-		try {
-			if (tab.kind === 'browser') {
-				const session = await createBrowserSession(connection, entry.chatId, tab.path ?? '');
-				updateViewTab(entry, id, { sessionId: session.id });
-			} else {
-				const echoToken = tab.kind === 'terminal' ? getEchoToken() : '';
-				if (tab.kind === 'terminal' && echoToken && entry.chatId) {
-					const session = await openEchoTerminalSession(echoToken, entry.chatId, {
-						mode: tab.terminalMode ?? 'local',
-						account_id: tab.terminalAccountId,
-						name: tab.label
-					});
-					updateViewTab(entry, id, {
-						sessionId: session.id,
-						label: session.name || tab.label,
-						terminalMode: session.mode,
-						terminalAccountId: session.account_id || undefined,
-						terminalTarget: session.target || undefined,
-						agentLocked: session.agent_locked
-					});
-				} else if (tab.kind === 'terminal') {
-					throw new Error('Saved chat required to open a terminal');
-				} else {
-					const session = await terminalRequest<{ id: string }>(
-						connection,
-						entry.chatId,
-						'/api/terminals',
-						{ method: 'POST' }
-					);
-					updateViewTab(entry, id, { sessionId: session.id });
-				}
-			}
-			return null;
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			entry.sessionErrors[id] = errMsg;
-			const latestTab = entry.state.panels.tabs.find((t) => t.id === id);
-			if (latestTab?.kind === 'terminal' && latestTab.terminalMode !== 'ssh' && !latestTab.sessionId) {
-				changeChatView(
-					entry,
-					{ ...entry.state, panels: removeTab(entry.state.panels, id) },
-					true
-				);
-			}
-			return errMsg;
-		} finally {
-			entry.pending.delete(id);
-			notify();
-		}
-	})();
-	entry.pending.set(
-		id,
-		request.then(() => undefined)
-	);
-	notify();
-	return request;
-}
-
 export async function promoteChatView(
-	entry: Entry,
+	entry: ChatViewEntry,
 	chatId: string,
 	bind: () => Promise<void>,
-	temporary = false
-) {
+	temporary = false,
+	token?: string
+): Promise<void> {
 	entry.promoting = true;
 	await Promise.all(entry.pending.values());
 	try {
 		await bind();
-		entries.delete(key(entry.userId, entry.chatId || entry.instanceId));
+		entries.delete(entryKey(entry.userId, entry.chatId || entry.instanceId));
 		entry.chatId = chatId;
 		entry.persistent = isSavedChatId(chatId) && !temporary;
-		entries.set(key(entry.userId, chatId), entry);
+		entries.set(entryKey(entry.userId, chatId), entry);
 		entry.error = '';
 		entry.promoting = false;
-		changeChatView(entry, entry.state, true);
+		saveChatViewState(entry, entry.state, true, token);
 	} catch (error) {
-		entry.error = `Could not attach sessions to this chat. ${String(error)}`;
+		entry.promoting = false;
+		entry.error = String(error);
 		notify();
 		throw error;
 	}
 }
 
-export function registerChatViewCapture(capture: () => void) {
+export function registerChatViewCapture(capture: () => void): () => void {
 	captureActive = capture;
 	return () => {
 		if (captureActive === capture) captureActive = undefined;
 	};
 }
 
-export function hasChatViewDrafts() {
+export function hasChatViewDrafts(): boolean {
 	captureActive?.();
 	return [...entries.values()].some((entry) =>
 		[...entry.drafts.values()].some((draft) => draft?.dirty)
 	);
 }
 
-export function clearChatViews() {
-	for (const entry of entries.values()) clearTimeout(entry.timer);
+export function clearChatViews(): void {
+	for (const entry of entries.values()) {
+		if (entry.timer) clearTimeout(entry.timer);
+	}
 	entries.clear();
 	captureActive = undefined;
 	notify();

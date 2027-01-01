@@ -1,665 +1,192 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { tick, getContext, onMount, onDestroy } from 'svelte';
-	import { config, settings } from '$lib/stores';
-	import { blobToFile, calculateSHA256, extractCurlyBraceWords } from '$lib/utils';
+	import i18n from '$lib/i18n';
+	import { transcribeAudio } from '$lib/apis/audio';
+	import { getEchoToken } from '$lib/apis/echo';
 	import {
+		MIN_DECIBELS_STT,
+		calculateRMS,
 		getSupportedAudioRecordingMimeType,
+		normalizeRMS,
 		resolveRecordedAudioMimeAndExt
 	} from '$lib/utils/audio';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	import { transcribeAudio } from '$lib/apis/audio';
-	import XMark from '$lib/components/icons/XMark.svelte';
+	let {
+		recording = $bindable(false),
+		language,
+		onConfirm,
+		onCancel
+	}: {
+		recording?: boolean;
+		language?: string;
+		onConfirm?: (text: string) => void;
+		onCancel?: () => void;
+	} = $props();
 
-	import dayjs from 'dayjs';
-	import LocalizedFormat from 'dayjs/plugin/localizedFormat';
-	dayjs.extend(LocalizedFormat);
-
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
-
-	export let recording = false;
-	export let transcribe = true;
-	export let displayMedia = false;
-
-	export let echoCancellation = true;
-	export let noiseSuppression = true;
-	export let autoGainControl = true;
-
-	export let className = ' p-2.5 w-full max-w-full';
-
-	export let confirmButtonId = 'confirm-recording-button';
-	export let onCancel = () => {};
-	export let onConfirm = (data) => {};
-
-	let loading = false;
+	let transcribing = $state(false);
+	let elapsedSec = $state(0);
+	let level = $state(0);
+	let stream: MediaStream | null = null;
+	let recorder: MediaRecorder | null = null;
+	let audioCtx: AudioContext | null = null;
+	let chunks: Blob[] = [];
+	let rafId: number | null = null;
+	let timer: ReturnType<typeof setInterval> | null = null;
 	let confirmed = false;
 
-	let durationSeconds = 0;
-	let durationCounter = null;
-
-	let transcription = '';
-
-	const startDurationCounter = () => {
-		durationCounter = setInterval(() => {
-			durationSeconds++;
-		}, 1000);
-	};
-
-	const stopDurationCounter = () => {
-		clearInterval(durationCounter);
-		durationSeconds = 0;
-	};
-
-	$: if (recording) {
-		startRecording();
-	} else {
-		stopRecording();
+	function stopTracks() {
+		if (rafId !== null) {
+			cancelAnimationFrame(rafId);
+			rafId = null;
+		}
+		if (timer) {
+			clearInterval(timer);
+			timer = null;
+		}
+		if (audioCtx) {
+			void audioCtx.close().catch(() => {});
+			audioCtx = null;
+		}
+		if (stream) {
+			for (const track of stream.getTracks()) track.stop();
+			stream = null;
+		}
 	}
 
-	const formatSeconds = (seconds) => {
-		const minutes = Math.floor(seconds / 60);
-		const remainingSeconds = seconds % 60;
-		const formattedSeconds = remainingSeconds < 10 ? `0${remainingSeconds}` : remainingSeconds;
-		return `${minutes}:${formattedSeconds}`;
-	};
-
-	let wakeLock = null;
-
-	const requestWakeLock = async () => {
-		if ('wakeLock' in navigator) {
-			try {
-				wakeLock = await navigator.wakeLock.request('screen');
-				console.log('Wake Lock acquired');
-
-				wakeLock.addEventListener('release', () => {
-					console.log('Wake Lock released');
-				});
-			} catch (err) {
-				console.log('Wake Lock request failed:', err);
-			}
-		}
-	};
-
-	const releaseWakeLock = async () => {
-		if (wakeLock) {
-			try {
-				await wakeLock.release();
-			} catch (err) {
-				console.log('Wake Lock release failed:', err);
-			}
-			wakeLock = null;
-		}
-	};
-
-	let stream;
-	let audioContext: AudioContext | null = null;
-	let speechRecognition;
-
-	let mediaRecorder;
-	let audioChunks = [];
-
-	const MIN_DECIBELS = -45;
-	let VISUALIZER_BUFFER_LENGTH = 300;
-
-	let visualizerData = Array(VISUALIZER_BUFFER_LENGTH).fill(0);
-
-	// Function to calculate the RMS level from time domain data
-	const calculateRMS = (data: Uint8Array) => {
-		let sumSquares = 0;
-		for (let i = 0; i < data.length; i++) {
-			const normalizedValue = (data[i] - 128) / 128; // Normalize the data
-			sumSquares += normalizedValue * normalizedValue;
-		}
-		return Math.sqrt(sumSquares / data.length);
-	};
-
-	const normalizeRMS = (rms) => {
-		rms = rms * 10;
-		const exp = 1.5; // Adjust exponent value; values greater than 1 expand larger numbers more and compress smaller numbers more
-		const scaledRMS = Math.pow(rms, exp);
-
-		// Scale between 0.01 (1%) and 1.0 (100%)
-		return Math.min(1.0, Math.max(0.01, scaledRMS));
-	};
-
-	// Chrome on Android caps open audio outputs at 10.
-	const closeAudioContext = () => {
-		void audioContext?.close();
-		audioContext = null;
-	};
-
-	const analyseAudio = (stream) => {
-		audioContext = new AudioContext();
-		const audioStreamSource = audioContext.createMediaStreamSource(stream);
-
-		const analyser = audioContext.createAnalyser();
-		analyser.minDecibels = MIN_DECIBELS;
-		audioStreamSource.connect(analyser);
-
-		const bufferLength = analyser.frequencyBinCount;
-
-		const domainData = new Uint8Array(bufferLength);
-		const timeDomainData = new Uint8Array(analyser.fftSize);
-
-		let lastSoundTime = Date.now();
-
-		const detectSound = () => {
-			const processFrame = () => {
-				if (!recording || loading) return;
-
-				if (recording && !loading) {
-					analyser.getByteTimeDomainData(timeDomainData);
-					analyser.getByteFrequencyData(domainData);
-
-					// Calculate RMS level from time domain data
-					const rmsLevel = calculateRMS(timeDomainData);
-					// Push the calculated decibel level to visualizerData
-					visualizerData.push(normalizeRMS(rmsLevel));
-
-					// Ensure visualizerData array stays within the buffer length
-					if (visualizerData.length >= VISUALIZER_BUFFER_LENGTH) {
-						visualizerData.shift();
-					}
-
-					visualizerData = visualizerData;
-
-					// if (domainData.some((value) => value > 0)) {
-					// 	lastSoundTime = Date.now();
-					// }
-				}
-
-				window.requestAnimationFrame(processFrame);
+	async function start() {
+		try {
+			chunks = [];
+			elapsedSec = 0;
+			confirmed = false;
+			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			audioCtx = new AudioContext();
+			const source = audioCtx.createMediaStreamSource(stream);
+			const analyser = audioCtx.createAnalyser();
+			analyser.minDecibels = MIN_DECIBELS_STT;
+			analyser.fftSize = 256;
+			source.connect(analyser);
+			const data = new Uint8Array(analyser.fftSize);
+			const loop = () => {
+				analyser.getByteTimeDomainData(data);
+				level = normalizeRMS(calculateRMS(data));
+				rafId = requestAnimationFrame(loop);
 			};
+			rafId = requestAnimationFrame(loop);
 
-			window.requestAnimationFrame(processFrame);
-		};
-
-		detectSound();
-	};
-
-	const onStopHandler = async (audioBlob, ext: string = 'wav') => {
-		// Create a blob from the audio chunks
-
-		await tick();
-		const file = blobToFile(
-			audioBlob,
-			`Recording-${dayjs().locale($i18n.language).format('L LT')}.${ext}`
-		);
-
-		if (transcribe) {
-			if ($config.audio.stt.engine === 'web' || ($settings?.audio?.stt?.engine ?? '') === 'web') {
-				// with web stt, we don't need to send the file to the server
-				return;
-			}
-
-			const res = await transcribeAudio(
-				localStorage.token,
-				file,
-				$settings?.audio?.stt?.language
-			).catch((error) => {
-				toast.error(`${error}`);
-				return null;
-			});
-
-			if (res) {
-				console.log(res);
-				onConfirm(res);
-			}
-		} else {
-			onConfirm({
-				file: file,
-				blob: audioBlob
-			});
-		}
-	};
-
-	const startRecording = async () => {
-		loading = true;
-
-		try {
-			if (displayMedia) {
-				const mediaStream = await navigator.mediaDevices.getDisplayMedia({
-					audio: true
-				});
-
-				stream = new MediaStream();
-				for (const track of mediaStream.getAudioTracks()) {
-					stream.addTrack(track);
-				}
-
-				for (const track of mediaStream.getVideoTracks()) {
-					track.stop();
-				}
-			} else {
-				stream = await navigator.mediaDevices.getUserMedia({
-					audio: {
-						echoCancellation: echoCancellation,
-						noiseSuppression: noiseSuppression,
-						autoGainControl: autoGainControl
-					}
-				});
-			}
+			const mimeType = getSupportedAudioRecordingMimeType();
+			recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+			recorder.ondataavailable = (ev) => {
+				if (ev.data.size > 0) chunks.push(ev.data);
+			};
+			recorder.onstop = () => {
+				void handleStop();
+			};
+			recorder.start(250);
+			timer = setInterval(() => {
+				elapsedSec += 1;
+			}, 1000);
 		} catch (err) {
-			console.error('Error accessing media devices.', err);
-			toast.error($i18n.t('Error accessing media devices.'));
-			loading = false;
+			toast.error(err instanceof Error ? err.message : String(err));
+			recording = false;
+			onCancel?.();
+		}
+	}
+
+	async function handleStop() {
+		const recMime = recorder?.mimeType;
+		stopTracks();
+		recorder = null;
+		if (!confirmed || chunks.length === 0) {
 			recording = false;
 			return;
 		}
-
-		const supportedMimeType = getSupportedAudioRecordingMimeType();
-		mediaRecorder = new MediaRecorder(
-			stream,
-			supportedMimeType ? { mimeType: supportedMimeType } : undefined
-		);
-
-		mediaRecorder.onstart = async () => {
-			console.log('Recording started');
-			loading = false;
-			startDurationCounter();
-
-			if (document.activeElement === document.body || !document.activeElement?.checkVisibility()) {
-				await tick();
-				document.getElementById(confirmButtonId)?.focus();
-			}
-
-			await requestWakeLock();
-
-			audioChunks = [];
-			analyseAudio(stream);
-		};
-		mediaRecorder.ondataavailable = (event) => audioChunks.push(event.data);
-		mediaRecorder.onstop = async () => {
-			console.log('Recording stopped');
-
-			if (confirmed) {
-				const { mimeType, ext } = resolveRecordedAudioMimeAndExt(
-					audioChunks,
-					mediaRecorder?.mimeType
-				);
-				const audioBlob = new Blob(audioChunks, { type: mimeType });
-				await onStopHandler(audioBlob, ext);
-
-				confirmed = false;
-				loading = false;
-			}
-
-			audioChunks = [];
-			recording = false;
-		};
-
+		transcribing = true;
 		try {
-			mediaRecorder.start();
-		} catch (error) {
-			console.error('Error starting recording:', error);
-			toast.error($i18n.t('Error starting recording.'));
-			loading = false;
+			const { mimeType, ext } = resolveRecordedAudioMimeAndExt(chunks, recMime);
+			const blob = new Blob(chunks, { type: mimeType });
+			const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: mimeType });
+			const token = getEchoToken();
+			const res = await transcribeAudio(token, file, language);
+			onConfirm?.((res?.text ?? '').trim());
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : String(err));
+		} finally {
+			transcribing = false;
 			recording = false;
-			return;
 		}
+	}
 
-		if (transcribe) {
-			if ($config.audio.stt.engine === 'web' || ($settings?.audio?.stt?.engine ?? '') === 'web') {
-				if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
-					// reset accumulated transcription from previous sessions
-					transcription = '';
-
-					// Create a SpeechRecognition object
-					speechRecognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
-
-					// Set continuous to true for continuous recognition
-					speechRecognition.continuous = true;
-					// Interim results keep the inactivity timeout from firing mid-sentence
-					speechRecognition.interimResults = true;
-
-					// Set the timeout for turning off the recognition after inactivity (in milliseconds)
-					const inactivityTimeout = 2000; // 3 seconds
-
-					let timeoutId;
-					// Start recognition
-					speechRecognition.start();
-
-					// Event triggered when speech is recognized
-					speechRecognition.onresult = async (event) => {
-						// Clear the inactivity timeout
-						clearTimeout(timeoutId);
-
-						// Handle recognized speech
-						console.log(event);
-						for (const result of Array.from(event.results).slice(event.resultIndex)) {
-							if (result.isFinal) {
-								transcription = `${transcription}${result[0].transcript}`;
-							}
-						}
-
-						await tick();
-						document.getElementById('chat-input')?.focus();
-
-						// Restart the inactivity timeout
-						timeoutId = setTimeout(() => {
-							console.log('Speech recognition turned off due to inactivity.');
-							speechRecognition.stop();
-						}, inactivityTimeout);
-					};
-
-					// Event triggered when recognition is ended
-					speechRecognition.onend = function () {
-						// Restart recognition after it ends
-						console.log('recognition ended');
-
-						confirmRecording();
-						onConfirm({
-							text: transcription
-						});
-						confirmed = false;
-						loading = false;
-					};
-
-					// Event triggered when an error occurs
-					speechRecognition.onerror = function (event) {
-						console.log(event);
-						toast.error($i18n.t(`Speech recognition error: {{error}}`, { error: event.error }));
-						onCancel();
-
-						cancelRecording();
-					};
-				}
-			}
+	function cancel() {
+		confirmed = false;
+		if (recorder && recorder.state !== 'inactive') {
+			recorder.stop();
+		} else {
+			stopTracks();
+			recording = false;
 		}
-	};
+		onCancel?.();
+	}
 
-	const cancelRecording = async () => {
-		if (speechRecognition) {
-			// detach onend so cancelling does not confirm the transcription
-			speechRecognition.onend = null;
-		}
-		await stopRecording();
-	};
-
-	const stopRecording = async () => {
-		if (recording && mediaRecorder) {
-			await mediaRecorder.stop();
-		}
-
-		if (speechRecognition) {
-			speechRecognition.stop();
-		}
-
-		await releaseWakeLock();
-
-		stopDurationCounter();
-		audioChunks = [];
-		visualizerData = Array(VISUALIZER_BUFFER_LENGTH).fill(0);
-
-		if (stream) {
-			const tracks = stream.getTracks();
-			tracks.forEach((track) => track.stop());
-		}
-
-		stream = null;
-		closeAudioContext();
-	};
-
-	const confirmRecording = async () => {
-		loading = true;
+	function confirm() {
 		confirmed = true;
-
-		if (recording && mediaRecorder) {
-			await mediaRecorder.stop();
+		if (recorder && recorder.state !== 'inactive') {
+			recorder.stop();
 		}
-		clearInterval(durationCounter);
+	}
 
-		await releaseWakeLock();
-
-		if (stream) {
-			const tracks = stream.getTracks();
-			tracks.forEach((track) => track.stop());
-		}
-
-		stream = null;
-		closeAudioContext();
-	};
-
-	let resizeObserver;
-	let containerWidth;
-
-	let maxVisibleItems = 300;
-	$: maxVisibleItems = Math.floor(containerWidth / 5); // 2px width + 0.5px gap
-
-	const handleKeyDown = (e) => {
-		if (recording && e.key === 'Escape') {
-			e.preventDefault();
-			cancelRecording();
-			onCancel();
-		}
-	};
-
-	const handleVisibilityChange = async () => {
-		if (recording && document.visibilityState === 'visible') {
-			await requestWakeLock();
-		}
-	};
+	function formatTime(sec: number): string {
+		const m = Math.floor(sec / 60);
+		const s = sec % 60;
+		return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+	}
 
 	onMount(() => {
-		window.addEventListener('keydown', handleKeyDown);
-		document.addEventListener('visibilitychange', handleVisibilityChange);
-
-		// listen to width changes
-		resizeObserver = new ResizeObserver(() => {
-			VISUALIZER_BUFFER_LENGTH = Math.floor(window.innerWidth / 4);
-			if (visualizerData.length > VISUALIZER_BUFFER_LENGTH) {
-				visualizerData = visualizerData.slice(visualizerData.length - VISUALIZER_BUFFER_LENGTH);
-			} else {
-				visualizerData = Array(VISUALIZER_BUFFER_LENGTH - visualizerData.length)
-					.fill(0)
-					.concat(visualizerData);
-			}
-		});
-
-		resizeObserver.observe(document.body);
+		void start();
 	});
 
 	onDestroy(() => {
-		window.removeEventListener('keydown', handleKeyDown);
-		document.removeEventListener('visibilitychange', handleVisibilityChange);
-		stopRecording();
-		releaseWakeLock();
-		closeAudioContext();
-		// remove resize observer
-		resizeObserver.disconnect();
+		confirmed = false;
+		if (recorder && recorder.state !== 'inactive') recorder.stop();
+		stopTracks();
 	});
 </script>
 
-<div
-	bind:clientWidth={containerWidth}
-	class="{loading
-		? ' bg-gray-100/50 dark:bg-gray-850/50'
-		: 'bg-indigo-300/10 dark:bg-indigo-500/10 '} rounded-full flex justify-between {className}"
->
-	<div class="flex items-center mr-1">
-		<button
-			type="button"
-			class="p-1.5
-
-            {loading
-				? ' bg-gray-200 dark:bg-gray-700/50'
-				: 'bg-indigo-400/20 text-indigo-600 dark:text-indigo-300 '} 
-
-
-             rounded-full"
-			aria-label={$i18n.t('Cancel')}
-			on:click={async () => {
-				cancelRecording();
-				onCancel();
-			}}
-		>
-			<XMark className={'size-4'} />
-		</button>
-	</div>
-
-	<div
-		class="flex flex-1 self-center items-center justify-between ml-2 mx-1 overflow-hidden h-6"
-		dir="rtl"
+<div class="flex w-full items-center gap-3 rounded-2xl border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/80">
+	<button
+		type="button"
+		disabled={transcribing}
+		aria-label={$i18n.t('echo.common.cancel', { defaultValue: 'Cancel' })}
+		onclick={cancel}
+		class="flex size-8 shrink-0 items-center justify-center rounded-full bg-gray-200 text-gray-700 hover:bg-gray-300 disabled:opacity-40 dark:bg-gray-700 dark:text-gray-200"
 	>
-		<div
-			class="flex items-center gap-0.5 h-6 w-full max-w-full overflow-hidden overflow-x-hidden flex-wrap"
-		>
-			{#each visualizerData.slice().reverse() as rms}
-				<div class="flex items-center h-full">
-					<div
-						class="w-[0.125rem] shrink-0
-                    
-                    {loading
-							? ' bg-gray-500 dark:bg-gray-400   '
-							: 'bg-indigo-500 dark:bg-indigo-400  '} 
-                    
-                    inline-block h-full"
-						style="height: {Math.min(100, Math.max(14, rms * 100))}%;"
-					/>
-				</div>
-			{/each}
-		</div>
-	</div>
+		<Icon name="x" className="size-4" />
+	</button>
 
-	<div class="flex">
-		<div class="  mx-1.5 pr-1 flex justify-center items-center">
+	<div class="flex min-w-0 flex-1 items-center gap-2">
+		<span class="size-2 shrink-0 rounded-full bg-red-500 {transcribing ? '' : 'animate-pulse'}"></span>
+		<div class="h-2 flex-1 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
 			<div
-				class="text-sm
-        
-        
-        {loading ? ' text-gray-500  dark:text-gray-400  ' : ' text-indigo-400 '} 
-       font-normal flex-1 mx-auto text-center"
-			>
-				{formatSeconds(durationSeconds)}
-			</div>
+				class="h-full rounded-full bg-indigo-500 transition-all duration-75"
+				style="width: {Math.round(level * 100)}%"
+			></div>
 		</div>
-
-		<div class="flex items-center">
-			{#if loading}
-				<div class=" text-gray-500 rounded-full cursor-not-allowed">
-					<svg
-						width="24"
-						height="24"
-						viewBox="0 0 24 24"
-						xmlns="http://www.w3.org/2000/svg"
-						fill="currentColor"
-						><style>
-							.spinner_OSmW {
-								transform-origin: center;
-								animation: spinner_T6mA 0.75s step-end infinite;
-							}
-							@keyframes spinner_T6mA {
-								8.3% {
-									transform: rotate(30deg);
-								}
-								16.6% {
-									transform: rotate(60deg);
-								}
-								25% {
-									transform: rotate(90deg);
-								}
-								33.3% {
-									transform: rotate(120deg);
-								}
-								41.6% {
-									transform: rotate(150deg);
-								}
-								50% {
-									transform: rotate(180deg);
-								}
-								58.3% {
-									transform: rotate(210deg);
-								}
-								66.6% {
-									transform: rotate(240deg);
-								}
-								75% {
-									transform: rotate(270deg);
-								}
-								83.3% {
-									transform: rotate(300deg);
-								}
-								91.6% {
-									transform: rotate(330deg);
-								}
-								100% {
-									transform: rotate(360deg);
-								}
-							}
-						</style><g class="spinner_OSmW"
-							><rect x="11" y="1" width="2" height="5" opacity=".14" /><rect
-								x="11"
-								y="1"
-								width="2"
-								height="5"
-								transform="rotate(30 12 12)"
-								opacity=".29"
-							/><rect
-								x="11"
-								y="1"
-								width="2"
-								height="5"
-								transform="rotate(60 12 12)"
-								opacity=".43"
-							/><rect
-								x="11"
-								y="1"
-								width="2"
-								height="5"
-								transform="rotate(90 12 12)"
-								opacity=".57"
-							/><rect
-								x="11"
-								y="1"
-								width="2"
-								height="5"
-								transform="rotate(120 12 12)"
-								opacity=".71"
-							/><rect
-								x="11"
-								y="1"
-								width="2"
-								height="5"
-								transform="rotate(150 12 12)"
-								opacity=".86"
-							/><rect x="11" y="1" width="2" height="5" transform="rotate(180 12 12)" /></g
-						></svg
-					>
-				</div>
-			{:else}
-				<button
-					id={confirmButtonId}
-					type="button"
-					aria-label={$i18n.t('Confirm recording')}
-					class="p-1.5 bg-indigo-500 text-white dark:bg-indigo-500 dark:text-blue-950 rounded-full"
-					on:click={async () => {
-						await confirmRecording();
-					}}
-				>
-					<svg
-						xmlns="http://www.w3.org/2000/svg"
-						fill="none"
-						viewBox="0 0 24 24"
-						stroke-width="2.5"
-						stroke="currentColor"
-						class="size-4"
-					>
-						<path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-					</svg>
-				</button>
-			{/if}
-		</div>
+		<span class="shrink-0 font-mono text-xs text-gray-600 dark:text-gray-300">
+			{transcribing
+				? $i18n.t('echo.audio.transcribing', { defaultValue: 'Transcribing…' })
+				: formatTime(elapsedSec)}
+		</span>
 	</div>
+
+	<button
+		type="button"
+		disabled={transcribing}
+		aria-label={$i18n.t('echo.audio.confirm_recording', { defaultValue: 'Confirm' })}
+		onclick={confirm}
+		class="flex size-8 shrink-0 items-center justify-center rounded-full bg-gray-900 text-white hover:bg-black disabled:opacity-40 dark:bg-gray-100 dark:text-gray-900"
+	>
+		<Icon name="check" className="size-4" />
+	</button>
 </div>
-
-<style>
-	.visualizer {
-		display: flex;
-		height: 100%;
-	}
-
-	.visualizer-bar {
-		width: 2px;
-		background-color: #4a5aba; /* or whatever color you need */
-	}
-</style>

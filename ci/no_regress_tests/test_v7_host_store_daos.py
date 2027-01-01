@@ -1136,7 +1136,7 @@ class TestV7DeferredChecksAndTags(_HostStoreTestBase):
         try:
             ehs.HostRuntime._static_dir = None
             static_path = ehs.resolve_static_dir().as_posix()
-            self.assertEqual(static_path, "/app/backend/open_webui/static")
+            self.assertEqual(static_path, "/app/backend/echo_server/static")
         finally:
             ehs.HostRuntime._static_dir = saved_static
 

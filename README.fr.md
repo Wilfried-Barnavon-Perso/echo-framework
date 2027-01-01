@@ -3,17 +3,16 @@
 <div align="center">
   <img src="docs/logo-echo-full.png" alt="ECHO Framework Logo" width="350">
 
-  # 🧠 ECHO Framework v6.69.18
+  # 🧠 ECHO Framework v7.0.0
 
-  **Espace de Travail IA Agentique Auto-Hébergé & Multi-Moteurs sur Open WebUI**
+  **Espace de Travail IA Agentique Auto-Hébergé, Souverain & Multi-Moteurs (100 % Apache 2.0)**
 
-  [![Version](https://img.shields.io/badge/version-6.69.18-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
-  [![Open WebUI](https://img.shields.io/badge/Powered%20by-Open%20WebUI-4CAF50.svg)](#)
+  [![Version](https://img.shields.io/badge/version-7.0.0-8b5cf6.svg)](https://github.com/Wilfried-Barnavon-Perso/echo-framework/releases/latest)
   [![Engines](https://img.shields.io/badge/Engines-Ollama%20%7C%20OpenAI--Compat%20%7C%20Gemini-0ea5e9.svg)](#moteurs-supportés)
   [![Docs](https://img.shields.io/badge/Docs-docs.echo--ai.eu-6366f1.svg)](https://docs.echo-ai.eu)
   [![License](https://img.shields.io/badge/license-Apache%202.0-purple.svg)](LICENSE)
 
-  <sub>Double régime : composants ECHO sous **Apache License 2.0** (`LICENSE`) • interface `16-docker-echo-webui/` dérivée sous **Open WebUI License** (plafond par défaut de 50 utilisateurs max) • Attributions : `NOTICE`.</sub>
+  <sub>Intégralité du dépôt sous licence **Apache License 2.0** (`LICENSE`) — backend ASGI souverain `echo_server` (Python 3.14) et SPA Svelte 5 Runes `ECHO-UI` sans plafond d'utilisateurs • Attributions : `NOTICE`.</sub>
 
   *Branchez vos modèles locaux ou cloud — ajoutez l'exécution sandboxée, les outils MCP, la mémoire persistante et l'orchestration multi-agents.*
 </div>
@@ -22,7 +21,7 @@
 
 ## 👋 Qu'est-ce qu'ECHO ?
 
-**ECHO** (Espace Cognitif Heuristique Opérationnel) transforme Open WebUI en un **espace de travail IA agentique auto-hébergé et durci**.
+**ECHO** (Espace Cognitif Heuristique Opérationnel) est un **espace de travail IA agentique auto-hébergé, durci et 100 % Apache 2.0**, propulsé par son serveur ASGI souverain (`echo_server`) et sa SPA Svelte 5 Runes (`ECHO-UI`).
 
 Il est **agnostique vis-à-vis des moteurs** : fonctionnez 100 % en local avec **Ollama**, raccordez **n'importe quelle API compatible OpenAI**, ou branchez **Google Gemini** (AI Studio, Vertex AI, Code Assist) — et panachez-les librement par paliers via un orchestrateur unique (`EchoEngineRouter`). Aucun verrouillage fournisseur ni abonnement payant n'est requis.
 
@@ -162,7 +161,7 @@ curl -fsSL https://raw.githubusercontent.com/Wilfried-Barnavon-Perso/echo-framew
 - 🗺️ **[Cartographie & Gouvernance des Agents](AGENTS.md)**
 - 🔢 **[Politique de Versioning](VERSIONING.md)**
 - ⚠️ **[Registre des Risques AI Act (RISK.md)](RISK.md)**
-- 📜 **[Licence Apache 2.0](LICENSE)** • **[Attributions & Double Régime (NOTICE)](NOTICE)** • **[Crédits Open Source](CREDITS.md)**
+- 📜 **[Licence Apache 2.0](LICENSE)** • **[Attributions Tierces (NOTICE)](NOTICE)** • **[Crédits Open Source](CREDITS.md)**
 
 ---
 

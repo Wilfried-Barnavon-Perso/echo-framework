@@ -40,7 +40,7 @@ from _test_stubs import (  # noqa: E402
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = REPO_ROOT / "14-owui-libs"
 BACKEND_DIR = REPO_ROOT / "16-docker-echo-webui" / "backend"
-ROUTERS_DIR = BACKEND_DIR / "open_webui" / "echo" / "routers"
+ROUTERS_DIR = BACKEND_DIR / "echo_server" / "echo" / "routers"
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
 
@@ -79,20 +79,20 @@ def _load_isolated_module(mod_name: str, file_path: Path, stubs: dict[str, types
 
 def _make_router_stubs() -> dict[str, types.ModuleType]:
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
+    echo_pkg = types.ModuleType("echo_server.echo")
     models_pkg = types.ModuleType("open_webui.models")
     utils_pkg = types.ModuleType("open_webui.utils")
 
-    http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+    http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
     http_utils_mod.get_echo_verified_user = lambda: None
     http_utils_mod.resolve_api_lang = lambda *_a, **_kw: "fr"
     http_utils_mod.authenticate_echo_websocket = mock.AsyncMock(return_value=None)
     http_utils_mod.resolve_authorized_chat_owner = mock.AsyncMock(return_value=("u1", "u1", None))
 
-    runtime_mod = types.ModuleType("open_webui.echo.runtime")
+    runtime_mod = types.ModuleType("echo_server.echo.runtime")
     runtime_mod.ensure_echo_sys_path = lambda: None
 
-    identity_mod = types.ModuleType("open_webui.echo.identity_bridge")
+    identity_mod = types.ModuleType("echo_server.echo.identity_bridge")
     identity_mod.ensure_user_identity_db = lambda uid, *_a, **_kw: echo_db_schema.ensure_db(
         echo_paths.get_echo_identity_db_path(uid),
         echo_db_schema.DB_KIND_IDENTITY,
@@ -102,36 +102,36 @@ def _make_router_stubs() -> dict[str, types.ModuleType]:
     chats_mod.Chats = mock.MagicMock()
     chats_mod.is_channel_chat = lambda *_a, **_kw: False
 
-    auth_mod = types.ModuleType("open_webui.utils.auth")
+    auth_mod = types.ModuleType("echo_server.auth")
     auth_mod.get_verified_user = lambda: None
 
-    routers_pkg = types.ModuleType("open_webui.echo.routers")
+    routers_pkg = types.ModuleType("echo_server.echo.routers")
     routers_pkg.__path__ = [str(ROUTERS_DIR)]
 
     stubs: dict[str, types.ModuleType] = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils_mod,
-        "open_webui.echo.runtime": runtime_mod,
-        "open_webui.echo.identity_bridge": identity_mod,
-        "open_webui.echo.routers": routers_pkg,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils_mod,
+        "echo_server.echo.runtime": runtime_mod,
+        "echo_server.echo.identity_bridge": identity_mod,
+        "echo_server.echo.routers": routers_pkg,
         "open_webui.models": models_pkg,
         "open_webui.models.chats": chats_mod,
         "open_webui.utils": utils_pkg,
-        "open_webui.utils.auth": auth_mod,
+        "echo_server.auth": auth_mod,
     }
     helpers_mod = _load_isolated_module(
-        "open_webui.echo.routers._engine_auth_helpers",
+        "echo_server.echo.routers._engine_auth_helpers",
         ROUTERS_DIR / "_engine_auth_helpers.py",
         stubs,
     )
-    stubs["open_webui.echo.routers._engine_auth_helpers"] = helpers_mod
+    stubs["echo_server.echo.routers._engine_auth_helpers"] = helpers_mod
     return stubs
 
 
 def _load_routers() -> tuple[Any, Any, Any, Any]:
     stubs = _make_router_stubs()
-    helpers_mod = stubs["open_webui.echo.routers._engine_auth_helpers"]
+    helpers_mod = stubs["echo_server.echo.routers._engine_auth_helpers"]
     models_admin_mod = _load_isolated_module(
         "echo_models_admin_multi_inst_test",
         ROUTERS_DIR / "models_admin.py",

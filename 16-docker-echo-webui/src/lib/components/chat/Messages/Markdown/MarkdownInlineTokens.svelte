@@ -1,167 +1,166 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
-	import DOMPurify from 'dompurify';
-	import { toast } from 'svelte-sonner';
-
 	import type { Token, Tokens } from 'marked';
-	import { getContext } from 'svelte';
-	import { goto } from '$app/navigation';
-
-	const i18n = getContext('i18n');
-	const terminalDocument = getContext<
-		| {
-				localPath: (ref: string) => string | null;
-				resolveImage: (ref: string) => Promise<string | null>;
-		  }
-		| undefined
-	>('terminal-document');
-	const markdown = getContext<
-		| { allowRemoteContent: boolean; document?: boolean; parseInline?: (tokens: Token[]) => string }
-		| undefined
-	>('markdown');
-
-	import { WEBUI_BASE_URL } from '$lib/constants';
-	import { copyToClipboard, safeLinkUrl, unescapeHtml } from '$lib/utils';
-
-	import Image from '$lib/components/common/Image.svelte';
+	import { decode as decodeHtml } from 'html-entities';
+	import type {
+		CitationToken,
+		EchoMarkdownToken,
+		FootnoteToken,
+		KatexToken,
+		MentionToken,
+		UnderlineToken
+	} from '$lib/utils/marked';
+	import { safeImageUrl } from '$lib/utils/safeImageUrl';
 	import KatexRenderer from './KatexRenderer.svelte';
-	import Source from './Source.svelte';
-	import HtmlToken from './HTMLToken.svelte';
-	import TextToken from './MarkdownInlineTokens/TextToken.svelte';
-	import CodespanToken from './MarkdownInlineTokens/CodespanToken.svelte';
-	import MentionToken from './MarkdownInlineTokens/MentionToken.svelte';
+	import HTMLToken from './HTMLToken.svelte';
+	import MentionTokenView from './MentionToken.svelte';
 	import SourceToken from './SourceToken.svelte';
+	import MarkdownInlineTokens from './MarkdownInlineTokens.svelte';
 
-	export let id: string;
-	export let done = true;
-	export let tokens: Token[];
-	export let sourceIds = [];
-	export let onSourceClick: Function = () => {};
+	let {
+		tokens = [],
+		allowHtml = true,
+		allowRemoteContent = true,
+		sourceIds = [],
+		onSourceClick
+	}: {
+		tokens?: EchoMarkdownToken[];
+		allowHtml?: boolean;
+		allowRemoteContent?: boolean;
+		sourceIds?: string[];
+		onSourceClick?: (id: number, rawIdentifier: string) => void;
+	} = $props();
 
-	const getLinkToken = (token: Tokens.Link | Tokens.Generic) => {
-		const isAutolink = !token.raw.startsWith('[');
-		const isBracketed = token.raw.startsWith('<');
-		// Use the source URL: decoding marked's escaped text also changes literal entities.
-		const text = isBracketed ? token.raw.slice(1, -1) : token.raw;
-		const href = isBracketed ? token.href.replace(token.text, () => text) : token.href;
-		return {
-			isAutolink,
-			href,
-			safeHref: safeLinkUrl(href),
-			text: isAutolink ? text : token.text
-		};
-	};
-
-	/**
-	 * Handle link clicks - intercept same-origin app URLs for in-app navigation
-	 */
-	const handleLinkClick = (e: MouseEvent, href: string) => {
-		try {
-			const url = new URL(href, window.location.origin);
-			// Check if same origin and an in-app route
-			if (
-				url.origin === window.location.origin &&
-				(url.pathname.startsWith('/c/') || url.pathname.startsWith('/channels/'))
-			) {
-				e.preventDefault();
-				goto(url.pathname + url.search + url.hash);
-			}
-		} catch {
-			// Invalid URL, let browser handle it
-		}
-	};
-	$: inlineHtml =
-		markdown?.document && tokens.some((token) => token.type === 'html')
-			? DOMPurify.sanitize(markdown.parseInline?.(tokens) ?? '')
-			: null;
+	function safeLinkHref(raw?: string): string | null {
+		if (!raw) return null;
+		const trimmed = raw.trim();
+		if (/^(?:https?:|mailto:|tel:|\/|#)/i.test(trimmed)) return trimmed;
+		return null;
+	}
 </script>
 
-<!-- Keep paired inline HTML tags together; sanitizing individual tags loses their contents. -->
-{#if inlineHtml !== null}
-	{@html inlineHtml}
-{/if}{#each inlineHtml === null ? tokens : [] as token, tokenIdx (tokenIdx)}
-	{#if token.type === 'escape'}
-		{unescapeHtml(token.text)}
-	{:else if token.type === 'html'}
-		<HtmlToken {id} {token} {onSourceClick} />
+{#each tokens as token, idx (`${token.type}-${idx}`)}
+	{#if token.type === 'text'}
+		{@const t = token as Tokens.Text}
+		{#if t.tokens && t.tokens.length > 0}
+			<MarkdownInlineTokens tokens={t.tokens} {allowHtml} {allowRemoteContent} {sourceIds} {onSourceClick} />
+		{:else}
+			{t.text}
+		{/if}
+	{:else if token.type === 'escape'}
+		{(token as Tokens.Escape).text}
+	{:else if token.type === 'strong'}
+		<strong>
+			<MarkdownInlineTokens
+				tokens={(token as Tokens.Strong).tokens}
+				{allowHtml}
+				{allowRemoteContent}
+				{sourceIds}
+				{onSourceClick}
+			/>
+		</strong>
+	{:else if token.type === 'em'}
+		<em>
+			<MarkdownInlineTokens
+				tokens={(token as Tokens.Em).tokens}
+				{allowHtml}
+				{allowRemoteContent}
+				{sourceIds}
+				{onSourceClick}
+			/>
+		</em>
+	{:else if token.type === 'del'}
+		<del>
+			<MarkdownInlineTokens
+				tokens={(token as Tokens.Del).tokens}
+				{allowHtml}
+				{allowRemoteContent}
+				{sourceIds}
+				{onSourceClick}
+			/>
+		</del>
+	{:else if token.type === 'underline'}
+		<u>
+			<MarkdownInlineTokens
+				tokens={(token as UnderlineToken).tokens}
+				{allowHtml}
+				{allowRemoteContent}
+				{sourceIds}
+				{onSourceClick}
+			/>
+		</u>
+	{:else if token.type === 'codespan'}
+		<code class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[0.9em] text-gray-800 dark:bg-gray-800 dark:text-gray-100">
+			{decodeHtml((token as Tokens.Codespan).text)}
+		</code>
 	{:else if token.type === 'link'}
-		{@const linkToken = getLinkToken(token)}
-		{#if token.tokens && !linkToken.isAutolink}
+		{@const link = token as Tokens.Link}
+		{@const href = safeLinkHref(link.href)}
+		{#if href}
 			<a
-				href={linkToken.safeHref}
-				target="_blank"
-				rel="nofollow"
-				title={token.title}
-				on:click={(e) => handleLinkClick(e, linkToken.href)}
+				{href}
+				title={link.title ?? undefined}
+				target={/^https?:/i.test(href) ? '_blank' : undefined}
+				rel={/^https?:/i.test(href) ? 'noopener noreferrer' : undefined}
+				class="text-indigo-600 underline decoration-indigo-400/60 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
 			>
-				<svelte:self id={`${id}-a`} tokens={token.tokens} {sourceIds} {onSourceClick} {done} />
+				<MarkdownInlineTokens
+					tokens={link.tokens}
+					{allowHtml}
+					{allowRemoteContent}
+					{sourceIds}
+					{onSourceClick}
+				/>
 			</a>
 		{:else}
-			<a
-				href={linkToken.safeHref}
-				target="_blank"
-				rel="nofollow"
-				title={token.title}
-				on:click={(e) => handleLinkClick(e, linkToken.href)}>{linkToken.text}</a
-			>
+			{link.text}
 		{/if}
 	{:else if token.type === 'image'}
-		{#if terminalDocument?.localPath(token.href)}
-			{#await terminalDocument.resolveImage(token.href)}
-				<span class="text-xs text-gray-400">{token.text}</span>
-			{:then url}
-				{#if url}<img src={url} alt={token.text} data-terminal-resolved="true" />{:else}<span
-						class="text-xs text-gray-400">Image unavailable: {token.text}</span
-					>{/if}
-			{/await}
-		{:else}<Image src={token.href} alt={token.text} allowExternal={true} />{/if}
-	{:else if token.type === 'strong'}
-		<strong
-			><svelte:self id={`${id}-strong`} tokens={token.tokens} {sourceIds} {onSourceClick} /></strong
-		>
-	{:else if token.type === 'em'}
-		<em><svelte:self id={`${id}-em`} tokens={token.tokens} {sourceIds} {onSourceClick} /></em>
-	{:else if token.type === 'codespan'}
-		<CodespanToken {token} {done} />
+		{@const img = token as Tokens.Image}
+		{#if allowRemoteContent}
+			<img
+				src={safeImageUrl(img.href, true)}
+				alt={img.text}
+				title={img.title ?? undefined}
+				loading="lazy"
+				class="my-1 max-h-96 max-w-full rounded-lg border border-gray-200 dark:border-gray-800"
+			/>
+		{:else}
+			<span class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-gray-800">
+				[{img.text || 'image'}]
+			</span>
+		{/if}
 	{:else if token.type === 'br'}
 		<br />
-	{:else if token.type === 'del'}
-		<del><svelte:self id={`${id}-del`} tokens={token.tokens} {sourceIds} {onSourceClick} /></del>
-	{:else if token.type === 'underline'}
-		<u><svelte:self id={`${id}-underline`} tokens={token.tokens} {sourceIds} {onSourceClick} /></u>
 	{:else if token.type === 'inlineKatex'}
-		{#if token.text}
-			<KatexRenderer content={token.text} displayMode={token?.displayMode ?? false} />
-		{/if}
-	{:else if token.type === 'iframe'}
-		<iframe
-			src="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content"
-			title={token.fileId}
-			width="100%"
-			frameborder="0"
-			on:load={(e) => {
-				try {
-					e.currentTarget.style.height =
-						e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
-				} catch {}
-			}}
-		></iframe>
-	{:else if token.type === 'mention'}
-		<MentionToken {token} />
-	{:else if token.type === 'footnote'}
-		{@html DOMPurify.sanitize(
-			`<sup class="footnote-ref footnote-ref-text">${token.escapedText}</sup>`
-		) || ''}
+		{@const math = token as KatexToken}
+		<KatexRenderer content={math.text} displayMode={math.displayMode} />
 	{:else if token.type === 'citation'}
-		{#if (sourceIds ?? []).length > 0}
-			<SourceToken {id} {token} {sourceIds} onClick={onSourceClick} />
+		{@const cit = token as CitationToken}
+		<SourceToken
+			ids={cit.ids}
+			citationIdentifiers={cit.citationIdentifiers}
+			{sourceIds}
+			{onSourceClick}
+		/>
+	{:else if token.type === 'footnote'}
+		{@const note = token as FootnoteToken}
+		<sup class="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+			<a href={`#fn-${note.id}`}>[{note.label}]</a>
+		</sup>
+	{:else if token.type === 'mention'}
+		{#if allowRemoteContent}
+			<MentionTokenView token={token as MentionToken} />
 		{:else}
-			<TextToken {token} {done} />
+			<span>{token.raw}</span>
 		{/if}
-	{:else if token.type === 'text'}
-		{#if markdown?.document}
-			{unescapeHtml(token.text)}
+	{:else if token.type === 'html'}
+		{#if allowHtml && allowRemoteContent}
+			<HTMLToken html={token.raw} inline={true} />
 		{:else}
-			<TextToken {token} {done} />
+			<span class="font-mono text-xs text-gray-500">{token.raw}</span>
 		{/if}
+	{:else}
+		<span>{(token as Token).raw}</span>
 	{/if}
 {/each}

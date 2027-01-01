@@ -1,191 +1,107 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, onMount } from 'svelte';
-	import { mfaRequest, type MfaChallenge } from '$lib/apis/auths/mfa';
-	import MfaRecoveryCodes from './MfaRecoveryCodes.svelte';
-	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	const i18n: any = getContext('i18n');
-	export let challenge: MfaChallenge;
-	export let onComplete: (result: any) => void | Promise<void>;
-	export let onCancel: () => void;
-	let setup: { manual_key: string; qr_code: string } | null = null;
-	let code = '';
-	let recovery = false;
-	let busy = false;
-	let error = '';
-	let result: any = null;
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
+	import { recoverMfaChallenge, verifyMfaChallenge } from '$lib/apis/auths/mfa';
+	import type { SessionUser } from '$lib/types';
 
-	const loadSetup = async () => {
-		if (challenge.next_step !== 'enroll') return;
-		busy = true;
-		try {
-			setup = await mfaRequest('enroll/start', { challenge_token: challenge.challenge_token });
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		} finally {
-			busy = false;
-		}
-	};
-	onMount(loadSetup);
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
-	const verify = async () => {
-		if (busy || !code.trim()) return;
-		busy = true;
-		error = '';
+	let {
+		token = '',
+		onVerified,
+		onCancel
+	}: {
+		token?: string;
+		onVerified: (result: SessionUser & { verified?: boolean }) => void;
+		onCancel?: () => void;
+	} = $props();
+
+	let code = $state('');
+	let useRecovery = $state(false);
+	let loading = $state(false);
+	let errorMsg = $state('');
+
+	async function handleSubmit(event: SubmitEvent) {
+		event.preventDefault();
+		const cleaned = code.trim();
+		if (!cleaned) return;
+		loading = true;
+		errorMsg = '';
 		try {
-			if (challenge.next_step === 'recover') {
-				challenge = await mfaRequest('recover', {
-					challenge_token: challenge.challenge_token,
-					reset_token: code.trim()
-				});
-				code = '';
-				await loadSetup();
-			} else {
-				const response = await mfaRequest(
-					challenge.next_step === 'enroll' ? 'enroll/confirm' : 'verify',
-					{
-						challenge_token: challenge.challenge_token,
-						code: code.trim(),
-						recovery
-					}
-				);
-				if (response.recovery_codes) result = response;
-				else await onComplete(response);
-				code = '';
-				setup = null;
-			}
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			const res = useRecovery
+				? await recoverMfaChallenge(cleaned, token)
+				: await verifyMfaChallenge(cleaned, token);
+			onVerified(res);
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : $i18n.t('echo.shell.mfa.invalid_code');
 		} finally {
-			busy = false;
+			loading = false;
 		}
-	};
+	}
 </script>
 
-<div class="space-y-3 text-left text-xs text-gray-700 dark:text-gray-300">
-	{#if result}
-		<MfaRecoveryCodes
-			codes={result.recovery_codes}
-			onContinue={async () => {
-				const { recovery_codes, ...completed } = result;
-				await onComplete(completed);
-				result = null;
-			}}
-		/>
-	{:else}
-		<div>
-			<h2 class="text-base font-medium tracking-tight text-gray-700 dark:text-gray-300">
-				{challenge.next_step === 'enroll'
-					? $i18n.t('Set up your authenticator')
-					: challenge.next_step === 'recover'
-						? $i18n.t('Recover your authenticator')
-						: $i18n.t('Verify your sign-in')}
-			</h2>
-			<p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-				{challenge.next_step === 'enroll'
-					? $i18n.t('Scan the QR code, then enter the six-digit code from your authenticator app.')
-					: challenge.next_step === 'recover'
-						? $i18n.t('Enter the recovery token from your operator.')
-						: recovery
-							? $i18n.t('Enter one of your saved recovery codes.')
-							: $i18n.t('Enter the six-digit code from your authenticator app.')}
-			</p>
-		</div>
-		{#if challenge.next_step === 'enroll'}
-			{#if setup}
-				<img
-					class="mx-auto size-40 bg-white p-1"
-					src={setup.qr_code}
-					alt={$i18n.t('Authenticator setup QR code')}
-				/>
-				<details class="group text-[0.6875rem] text-gray-500 dark:text-gray-400">
-					<summary
-						class="flex cursor-pointer list-none items-center gap-1 hover:text-gray-700 dark:hover:text-gray-200 [&::-webkit-details-marker]:hidden"
-					>
-						{$i18n.t('Enter the key manually')}
-						<ChevronRight className="size-2.5 shrink-0 transition-transform group-open:rotate-90" />
-					</summary>
-					<code
-						class="mt-2 block break-all rounded-md bg-gray-50 px-2 py-1.5 font-mono text-gray-700 select-all dark:bg-white/[0.03] dark:text-gray-300"
-						>{setup.manual_key}</code
-					>
-				</details>
-			{:else if busy}<p role="status" class="py-2 text-gray-400">
-					{$i18n.t('Preparing your authenticator…')}
-				</p>
-			{:else}<button
-					type="button"
-					class="text-gray-500 hover:text-gray-700 dark:hover:text-gray-200"
-					on:click={loadSetup}>{$i18n.t('Retry setup')}</button
-				>{/if}
-		{/if}
-		<label
-			class="block text-[0.8125rem] leading-5 font-normal text-left text-gray-600 dark:text-gray-400"
-		>
-			{challenge.next_step === 'recover'
-				? $i18n.t('Operator recovery token')
-				: recovery
-					? $i18n.t('Recovery code')
-					: $i18n.t('Authenticator code')}
-			<input
-				class="my-0.5 w-full text-[0.8125rem] leading-5 outline-hidden bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-600"
-				bind:value={code}
-				readonly={busy}
-				placeholder={challenge.next_step === 'recover'
-					? $i18n.t('Enter your recovery token')
-					: recovery
-						? $i18n.t('Enter your recovery code')
-						: $i18n.t('Enter your authenticator code')}
-				autocomplete="one-time-code"
-				inputmode={recovery || challenge.next_step === 'recover' ? 'text' : 'numeric'}
-				maxlength={challenge.next_step === 'recover' ? 160 : recovery ? 128 : 6}
-				spellcheck="false"
-				autocapitalize="none"
-				on:keydown={(event) => {
-					if (event.key === 'Enter') {
-						event.preventDefault();
-						verify();
-					}
-				}}
-			/>
-		</label>
-		{#if error}<p role="alert" class="text-xs leading-4 text-red-600 dark:text-red-400">
-				{error}
-			</p>{/if}
-		<div class="flex justify-end text-gray-700 dark:text-gray-300">
-			<button
-				type="button"
-				class="bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 dark:text-gray-300 dark:hover:text-gray-200 transition w-full rounded-full font-normal text-[0.8125rem] leading-5 py-2.5 disabled:opacity-50 flex items-center justify-center gap-1.5"
-				disabled={busy || !code.trim() || (challenge.next_step === 'enroll' && !setup)}
-				aria-busy={busy}
-				on:click={verify}
-			>
-				{busy ? $i18n.t('Verifying…') : $i18n.t('Continue')}
-				{#if busy}<Spinner />{/if}
-			</button>
-		</div>
-		<div
-			class="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-gray-500 dark:text-gray-400"
-		>
-			<button
-				type="button"
-				class="transition-colors hover:text-gray-700 dark:hover:text-gray-200"
-				disabled={busy}
-				on:click={onCancel}>{$i18n.t('Back to sign in')}</button
-			>
-			{#if challenge.next_step === 'verify'}<button
-					type="button"
-					class="transition-colors hover:text-gray-700 dark:hover:text-gray-200"
-					disabled={busy}
-					on:click={() => {
-						recovery = !recovery;
-						code = '';
-						error = '';
-					}}
-					>{recovery
-						? $i18n.t('Use an authenticator code')
-						: $i18n.t('Use a recovery code')}</button
-				>{/if}
+<form class="flex w-full flex-col gap-4" onsubmit={handleSubmit}>
+	<div class="text-center">
+		<h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">
+			{$i18n.t('echo.shell.mfa.challenge_title')}
+		</h2>
+		<p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+			{useRecovery
+				? $i18n.t('echo.shell.mfa.recovery_prompt')
+				: $i18n.t('echo.shell.mfa.totp_prompt')}
+		</p>
+	</div>
+
+	{#if errorMsg}
+		<div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300" role="alert">
+			{errorMsg}
 		</div>
 	{/if}
-</div>
+
+	<input
+		id="echo-lib-components-auth-mfachallenge-1"
+		name="echo-lib-components-auth-mfachallenge-1"
+		type="text"
+		bind:value={code}
+		autocomplete={useRecovery ? 'off' : 'one-time-code'}
+		inputmode={useRecovery ? 'text' : 'numeric'}
+		placeholder={useRecovery ? 'XXXX-XXXX-XXXX' : '123456'}
+		required
+		class="w-full rounded-lg border border-gray-300 bg-transparent px-3 py-2.5 text-center font-mono text-base tracking-widest outline-none focus:border-gray-500 dark:border-gray-700"
+	/>
+
+	<button
+		type="submit"
+		disabled={loading || !code.trim()}
+		class="w-full rounded-lg bg-gray-900 py-2 text-sm font-medium text-white transition hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100"
+	>
+		{loading ? $i18n.t('echo.shell.common.loading') : $i18n.t('echo.shell.mfa.verify_button')}
+	</button>
+
+	<div class="flex items-center justify-between text-xs">
+		<button
+			type="button"
+			class="text-gray-600 underline hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+			onclick={() => {
+				useRecovery = !useRecovery;
+				code = '';
+				errorMsg = '';
+			}}
+		>
+			{useRecovery
+				? $i18n.t('echo.shell.mfa.use_totp')
+				: $i18n.t('echo.shell.mfa.use_recovery')}
+		</button>
+		{#if onCancel}
+			<button
+				type="button"
+				class="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+				onclick={() => onCancel?.()}
+			>
+				{$i18n.t('echo.shell.common.cancel')}
+			</button>
+		{/if}
+	</div>
+</form>

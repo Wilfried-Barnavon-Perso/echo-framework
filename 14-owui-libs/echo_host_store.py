@@ -4,16 +4,16 @@
 """
 title: ECHO Host Store & Runtime Bridge
 author: Wilfried BARNAVON
-version: 7.0.0.7
+version: 7.0.0.9
 description: Façade SQLite WAL souveraine (Apache 2.0) sur webui.db et registre DIP des callbacks runtime hôtes.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.9: Lot V7-16 — Exclusion SQL des canaux (is_channel != 1) dans HostChats._get_chat_list_by_user_id_sync et retrait des entrées imbriquées file.id dans _detach_files_from_chat_sync.
+# 7.0.0.8: Lot V7-16 — Bascule finale du fallback resolve_static_dir() vers /app/backend/echo_server/static et retrait de la référence docstring open_webui.socket.
 # 7.0.0.7: Lot V7-12 (fix(v7-contract)) — Ajout des setters SQL atomiques HostChats (set_chat_pinned_by_id, set_chat_archived_by_id, update_chat_folder_id_by_id).
 # 7.0.0.6: Lot V7-10 (fix(v7-contract)) — Ajout de la fonction publique backup_webui_db(dest_path, db_path=None) pour GET /api/v1/utils/db/download sans import sqlite3 dans echo_server/.
 # 7.0.0.5: Lot V7-08b — Import SSOT NS_PER_SECOND depuis echo_constants, alignement HostRuntime.link_existing_file_to_chat sur EchoStorageProvider (orig_name, mime, message_id) et façades sync publiques get_user_by_email_sync / get_chat_metadata_by_id_sync.
-# 7.0.0.4: Lot V7-03 — Compléments Clean Room HostCalendars/HostCalendarEvents/HostCalendarEventAttendees, HostAutomations (+5 méthodes scheduler)/HostAutomationRuns, HostFolders (13 méthodes), HostChatMessages (CRUD), HostChats (restore_lazy_message_fields, EBKP1, insert_chat_files, search_workspace), HostModels/HostFunctions/HostTools (Fernet valves, user_valves, history) et HostRuntime.link_existing_file_to_chat.
-# 7.0.0.3: Lot V7-02 — Nouveaux DAOs Clean Room (HostApiKeys, HostAuthSessions, HostOAuthSessions Fernet, HostFiles 20 méthodes, HostChatViews + élagage legacy, HostSharedChats, HostPrompts + prompt_history, HostNotifications curseur ns/channel.*) et compléments HostConfig/HostUsers (cascade défensive multi-schémas)/HostAuths (Argon2+bcrypt, CWE-208, MFA CAS)/HostAccessGrants.
 
 from __future__ import annotations
 
@@ -520,7 +520,7 @@ async def _maybe_await(value: Any) -> Any:
 
 
 class _SioProxy:
-    """Proxy léger exposant sio.emit() via HostRuntime sans importer open_webui.socket."""
+    """Proxy léger exposant sio.emit() via HostRuntime vers le bus WS echo_server."""
 
     async def emit(
         self,
@@ -762,7 +762,7 @@ def resolve_static_dir() -> Path:
     rt_dir = HostRuntime.get_static_dir()
     if rt_dir:
         return Path(rt_dir)
-    return Path("/app/backend/open_webui/static")
+    return Path("/app/backend/echo_server/static")
 
 
 def resolve_upload_dir() -> Path:
@@ -7811,7 +7811,15 @@ class HostChats:
                 if isinstance(raw_files, list):
                     kept: list[Any] = []
                     for entry in raw_files:
-                        fid = str(entry.get("id") or "") if isinstance(entry, dict) else str(entry or "")
+                        if isinstance(entry, dict):
+                            nested = entry.get("file")
+                            fid = str(
+                                entry.get("id")
+                                or (nested.get("id") if isinstance(nested, dict) else "")
+                                or ""
+                            )
+                        else:
+                            fid = str(entry or "")
                         if fid in targets:
                             detached.add(fid)
                         else:
@@ -8479,6 +8487,7 @@ class HostChats:
                 clauses = [
                     "user_id = ?",
                     "COALESCE(json_extract(meta, '$.internal'), 0) != 1",
+                    "COALESCE(json_extract(meta, '$.is_channel'), 0) != 1",
                 ]
                 params: list[Any] = [user_id]
                 if not include_archived:

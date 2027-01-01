@@ -1,92 +1,39 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
-	const i18n = getContext('i18n');
+	import type { Snippet } from 'svelte';
+	import type { ColonFenceToken } from '$lib/utils/marked';
+	import Badge from '$lib/components/common/Badge.svelte';
 
-	import { copyToClipboard } from '$lib/utils';
-	import { settings } from '$lib/stores';
-	import MarkdownTokens from './MarkdownTokens.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import DocumentDuplicate from '$lib/components/icons/DocumentDuplicate.svelte';
+	let {
+		token,
+		children
+	}: {
+		token: ColonFenceToken;
+		children?: Snippet;
+	} = $props();
 
-	export let id: string = '';
-	export let token: any;
-	export let tokenIdx: number = 0;
-
-	export let done: boolean = true;
-	export let editCodeBlock: boolean = true;
-	export let allowEmbeds: boolean = false;
-	export let sourceIds: string[] = [];
-	export let onTaskClick: Function = () => {};
-	export let onSourceClick: Function = () => {};
-
-	$: fenceType = token.fenceType ?? 'default';
-	$: attributes = token.attributes ?? {};
-
-	$: label =
-		attributes.subject || fenceType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-	$: header = attributes.recipient ? `${label} · ${attributes.recipient}` : label;
-
-	let copied = false;
-
-	const copyText = async () => {
-		copied = true;
-		await copyToClipboard(token.text, null, $settings?.copyFormatted ?? false);
-		setTimeout(() => {
-			copied = false;
-		}, 1000);
-	};
+	const title = $derived(token.attrs?.title || token.fenceType);
+	const tone = $derived.by(() => {
+		const lower = token.fenceType.toLowerCase();
+		if (lower === 'warning' || lower === 'warn') return 'warning' as const;
+		if (lower === 'danger' || lower === 'error' || lower === 'caution') return 'danger' as const;
+		if (lower === 'tip' || lower === 'success') return 'success' as const;
+		return 'info' as const;
+	});
 </script>
 
-<div class="relative group my-2 rounded-2xl border border-gray-100 dark:border-gray-800 px-4 py-3">
-	<div class="flex items-center justify-between gap-2 mb-2">
-		<span
-			class="text-xs font-normal text-gray-500 dark:text-gray-400 truncate"
-			dir="auto"
-			title={header}
-		>
-			{header}
-		</span>
-
-		<div class="hover-reveal flex gap-0.5 shrink-0">
-			<Tooltip content={copied ? $i18n.t('Copied') : $i18n.t('Copy')}>
-				<button
-					aria-label={copied ? $i18n.t('Copied') : $i18n.t('Copy')}
-					class="p-1 rounded-lg bg-transparent hover:bg-black/5 dark:hover:bg-white/5 transition"
-					on:click={(e) => {
-						e.stopPropagation();
-						copyText();
-					}}
-				>
-					{#if copied}
-						<svg
-							xmlns="http://www.w3.org/2000/svg"
-							fill="none"
-							viewBox="0 0 24 24"
-							stroke-width="1.5"
-							stroke="currentColor"
-							class="size-3.5 text-green-500"
-						>
-							<path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-						</svg>
-					{:else}
-						<DocumentDuplicate className="size-3.5" strokeWidth="1.5" />
-					{/if}
-				</button>
-			</Tooltip>
-		</div>
+<div
+	class="my-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm dark:border-gray-800 dark:bg-gray-900"
+	data-colon-fence={token.fenceType}
+>
+	<div class="mb-1.5 flex items-center gap-2">
+		<Badge {tone}>{title}</Badge>
 	</div>
-
-	<!-- Content -->
-	<div class="prose-sm" dir="auto">
-		<MarkdownTokens
-			id={`${id}-${tokenIdx}-cf`}
-			tokens={token.tokens}
-			{done}
-			{allowEmbeds}
-			{editCodeBlock}
-			{sourceIds}
-			{onTaskClick}
-			{onSourceClick}
-		/>
+	<div class="text-gray-800 dark:text-gray-100">
+		{#if children}
+			{@render children()}
+		{:else}
+			<p class="whitespace-pre-wrap">{token.content}</p>
+		{/if}
 	</div>
 </div>

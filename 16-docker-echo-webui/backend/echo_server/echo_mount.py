@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Sovereign Routers, Inference & LAN WS Relay Mount
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Montage des 18 routeurs /echo/v1/* (19 préfixes), echo_audio, routes modèles/inférence/tâches et relais LAN /ws/edge-embed (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-16 — Garde HTTP 400 (model vide) et HTTP 503 (ECHO_TURN_PIPE absent) en JSON propre sur /api/chat/completions et /api/message.
 # 7.0.0.1: Lot V7-10 — Création de echo_mount.py (19 montages souverains, echo_audio, inférence, tâches, WS /ws/edge-embed).
 
 from __future__ import annotations
@@ -115,6 +116,18 @@ def _mount_model_routes(app: FastAPI) -> None:
         return RedirectResponse(url="/static/favicon.png")
 
 
+async def _dispatch_completion(request: Request, payload: dict[str, Any], user: Any) -> Any:
+    if not str(payload.get("model") or "").strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No model configured.")
+    handler = getattr(request.app.state, "CHAT_COMPLETION_HANDLER", run_chat_completion_internal)
+    try:
+        return await handler(request, payload, user=user)
+    except RuntimeError as exc:
+        if "ECHO_TURN_PIPE" in str(exc):
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise
+
+
 def _mount_inference_and_task_routes(app: FastAPI) -> None:
     @app.post("/api/chat/completions")
     @app.post("/api/v1/chat/completions")
@@ -123,8 +136,7 @@ def _mount_inference_and_task_routes(app: FastAPI) -> None:
         form_data: dict[str, Any],
         user: Any = Depends(get_verified_user),
     ) -> Any:
-        handler = getattr(request.app.state, "CHAT_COMPLETION_HANDLER", run_chat_completion_internal)
-        return await handler(request, form_data, user=user)
+        return await _dispatch_completion(request, form_data, user)
 
     @app.post("/api/message/count_tokens")
     @app.post("/api/v1/messages/count_tokens")
@@ -142,8 +154,7 @@ def _mount_inference_and_task_routes(app: FastAPI) -> None:
         payload: dict[str, Any],
         user: Any = Depends(get_verified_user),
     ) -> Any:
-        handler = getattr(request.app.state, "CHAT_COMPLETION_HANDLER", run_chat_completion_internal)
-        return await handler(request, payload, user=user)
+        return await _dispatch_completion(request, payload, user)
 
     @app.post("/api/chat/completed")
     async def post_chat_completed(

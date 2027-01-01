@@ -30,7 +30,7 @@ from _test_stubs import load_telemetry_router
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBS_DIR = ROOT / "14-owui-libs"
-ROUTERS_DIR = ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers"
+ROUTERS_DIR = ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers"
 PRICING_ROUTER_PATH = ROUTERS_DIR / "pricing.py"
 TELEMETRY_ROUTER_PATH = ROUTERS_DIR / "telemetry.py"
 
@@ -50,14 +50,10 @@ ECB_SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def _import_echo_lib(name: str):
-    """Importe une bibliothèque 14-owui-libs sans mutation durable de sys.path."""
-    orig_path = list(sys.path)
-    try:
-        if str(LIBS_DIR) not in sys.path:
-            sys.path.insert(0, str(LIBS_DIR))
-        return importlib.import_module(name)
-    finally:
-        sys.path[:] = orig_path
+    """Importe une bibliothèque 14-owui-libs en laissant 14-owui-libs disponible pour le lazy-loading engines."""
+    if str(LIBS_DIR) not in sys.path:
+        sys.path.insert(0, str(LIBS_DIR))
+    return importlib.import_module(name)
 
 
 def _load_router(module_name: str, router_path: Path):

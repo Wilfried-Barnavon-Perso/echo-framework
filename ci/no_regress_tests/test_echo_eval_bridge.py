@@ -28,7 +28,7 @@ REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").
 ROOT = Path(__file__).resolve().parents[2]
 LIBS_DIR = ROOT / "14-owui-libs"
 ROUTER_PATH = (
-    ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "routers" / "telemetry.py"
+    ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "routers" / "telemetry.py"
 )
 ADMIN_DIR = ROOT / "20-docker-admin-manager"
 
@@ -551,7 +551,7 @@ class TestEchoEvalBridge(unittest.TestCase):
 
 
 AUTHS_PATH = (
-    ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "routers" / "auths.py"
+    ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "auth.py"
 )
 
 
@@ -612,13 +612,7 @@ class TestEchoEvalBridgeOrchestrator(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_01_user_cap_49_plus_1_constants_and_guard(self):
-        """Vérifie 49 + 1 <= 50 dans auths.py, auth_server.py, config.py et _ensure_echo_user_cap."""
-        auths_consts = _extract_top_level_int_constants(
-            AUTHS_PATH, {"ECHO_MAX_REGULAR_USERS", "ECHO_MAX_USERS"}
-        )
-        self.assertEqual(auths_consts.get("ECHO_MAX_REGULAR_USERS"), 49)
-        self.assertEqual(auths_consts.get("ECHO_MAX_USERS"), 50)
-
+        """Vérifie ECHO_MAX_USERS (0=illimité) dans auth_server.py, config.py et echo_server/auth.py::ensure_echo_user_cap."""
         # V7 : auth_server.py et core/config.py lisent ECHO_MAX_USERS (défaut 0 = illimité)
         for cfg_path in (AUTH_SERVER_PATH, ADMIN_CONFIG_PATH):
             self.assertEqual(_eval_top_level_env_int(cfg_path, "MAX_ECHO_USERS", {}), 0)
@@ -664,55 +658,51 @@ class TestEchoEvalBridgeOrchestrator(unittest.TestCase):
         finally:
             mem_conn.close()
 
-        # Compilation & exécution isolée des fonctions _count_regular_echo_users / _ensure_echo_user_cap
+        # Vérification isolée de echo_server/auth.py::ensure_echo_user_cap
         tree = ast.parse(AUTHS_PATH.read_text(encoding="utf-8"), filename=str(AUTHS_PATH))
         func_nodes = [
             n
             for n in tree.body
-            if isinstance(n, ast.AsyncFunctionDef)
-            and n.name in {"_count_regular_echo_users", "_ensure_echo_user_cap"}
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name in {"_current_max_users", "ensure_echo_user_cap"}
         ]
         self.assertEqual(len(func_nodes), 2)
 
         mod_ast = ast.Module(body=func_nodes, type_ignores=[])
         ast.fix_missing_locations(mod_ast)
 
-        fake_users = types.SimpleNamespace(
-            get_user_by_email=AsyncMock(return_value=None),
-            get_num_users=AsyncMock(return_value=49),
+        users_list = [types.SimpleNamespace(id=f"u{i}") for i in range(49)] + [
+            types.SimpleNamespace(id="eval_tmp_1")
+        ]
+        fake_host_users = types.SimpleNamespace(
+            get_users=AsyncMock(return_value={"users": users_list}),
         )
         ns: dict[str, object] = {
-            "ECHO_MAX_REGULAR_USERS": 49,
-            "ECHO_MAX_USERS": 50,
-            "AsyncSession": object,
+            "os": os,
+            "env": types.SimpleNamespace(ECHO_MAX_USERS=49),
             "Request": object,
-            "Users": fake_users,
+            "HostUsers": fake_host_users,
             "HTTPException": HTTPException,
-            "_t_owui": lambda key, req, fallback="", **kw: fallback.format(**kw),
+            "status": types.SimpleNamespace(HTTP_403_FORBIDDEN=403),
+            "resolve_request_lang": lambda req: "fr",
+            "t": lambda key, lang, **kw: f"{key}:{kw.get('max_users')}",
         }
         exec(compile(mod_ast, str(AUTHS_PATH), "exec"), ns)
-        ensure_cap = ns["_ensure_echo_user_cap"]
+        ensure_cap = ns["ensure_echo_user_cap"]
 
-        # Cas 1 : 49 utilisateurs réguliers -> bloque le 50e utilisateur régulier
-        fake_sqlalchemy = types.ModuleType("sqlalchemy")
-        fake_sqlalchemy.text = lambda s: s
-        with patch.dict(sys.modules, {"sqlalchemy": fake_sqlalchemy}):
-            db_49_reg = MagicMock()
-            db_49_reg.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=49)))
+        # Cas 1 : 49 réels (+ 1 eval_tmp_*) >= 49 -> HTTP 403
+        with patch.dict(os.environ, {"ECHO_MAX_USERS": "49"}, clear=False):
             with self.assertRaises(HTTPException) as ctx:
-                asyncio.run(ensure_cap("newuser@example.com", db_49_reg, None))
+                asyncio.run(ensure_cap(None))
             self.assertEqual(ctx.exception.status_code, 403)
 
-            # Cas 2 : 48 réguliers + 1 eval_tmp_* (= 49 total) -> autorise un 49e régulier (total = 50)
-            db_48_reg = MagicMock()
-            db_48_reg.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=48)))
-            asyncio.run(ensure_cap("newuser@example.com", db_48_reg, None))
+        # Cas 2 : plafond 50 et 49 réels (+ 1 eval_tmp_* exclu) -> autorisé
+        with patch.dict(os.environ, {"ECHO_MAX_USERS": "50"}, clear=False):
+            asyncio.run(ensure_cap(None))
 
-            # Cas 3 : 48 réguliers + 2 eval_tmp_* (= 50 total) -> bloque via ECHO_MAX_USERS == 50
-            fake_users.get_num_users = AsyncMock(return_value=50)
-            with self.assertRaises(HTTPException) as ctx50:
-                asyncio.run(ensure_cap("newuser@example.com", db_48_reg, None))
-            self.assertEqual(ctx50.exception.status_code, 403)
+        # Cas 3 : plafond 0 -> illimité
+        with patch.dict(os.environ, {"ECHO_MAX_USERS": "0"}, clear=False):
+            asyncio.run(ensure_cap(None))
 
     def test_02_orchestrator_singleton_conflict(self):
         """Refuse une 2e session mode='orchestrator' avec EvalBridgeConflictError."""

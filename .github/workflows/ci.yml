@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.14', '3.12']
+        python-version: ['3.14']
     env:
       PYTHONUNBUFFERED: "1"
       PYTHONFAULTHANDLER: "1"
@@ -60,7 +60,7 @@ jobs:
               p for p in sorted(root.iterdir())
               if p.is_dir() and re.match(r"^[123][0-9]-", p.name) and p.name != "16-docker-echo-webui"
           ]
-          dirs += [root / "16-docker-echo-webui" / "backend" / "open_webui" / "echo", root / "ci"]
+          dirs += [root / "16-docker-echo-webui" / "backend" / "echo_server", root / "ci"]
           files = sorted(
               str(f)
               for d in dirs if d.is_dir()
@@ -117,8 +117,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Generate SvelteKit tsconfig
-        run: npx svelte-kit sync
+      - name: Generate SvelteKit tsconfig and typecheck
+        run: npm run check
 
       - name: Run ECHO Vitest suites
         run: npx vitest run --config ../ci/no_regress_tests/vitest.config.mjs

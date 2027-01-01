@@ -1,10 +1,10 @@
-# ECHO 6 Versioning Strategy
+# ECHO 7 Versioning Strategy
 
-This document defines the official versioning policy for the ECHO 6 framework infrastructure and components.
+This document defines the official versioning policy for the ECHO 7 framework infrastructure and components.
 
 ## 1. Stack Version (Global Infrastructure)
 
-The global ECHO version follows **SemVer** (`A.B.C`, with `A = 6`) and is driven exclusively by the root `VERSION` file. It represents the coherent, validated aggregate of changes made to the stack's components.
+The global ECHO version follows **SemVer** (`A.B.C`, with `A = 7`) and is driven exclusively by the root `VERSION` file. It represents the coherent, validated aggregate of changes made to the stack's components.
 
 * **Format**: `A.B.C` (e.g., `5.226.18`)
 * **Minor Increment (`B + 1`, `C = 0`)**: Major new features or structural architectural evolutions of the infrastructure.
@@ -26,7 +26,7 @@ All ECHO components (Pipes, Filters, Tools, Actions, shared libraries, Docker se
 
 ### Scope of Application and Exclusions
 1. **Components subject to the `A.B.C.X` format**:
-   * Open WebUI modules (`10-owui-pipes/`, `11-owui-filters/`, `12-owui-tools/`, `13-owui-actions/`, `14-owui-libs/`) via the docstring frontmatter `version:` field.
+   * ECHO cognitive modules (`10-owui-pipes/`, `11-owui-filters/`, `12-owui-tools/`, `13-owui-actions/`, `14-owui-libs/`) and `echo_server` (`16-docker-echo-webui/backend/echo_server/`) via the docstring frontmatter `version:` field.
    * Markdown operational manuals (`14-owui-libs/tool_guides/*.md`) via the YAML frontmatter `version:` and `updated_at:` (`YYYY-MM-DD` format) fields, updated on every documentation change or change to attached tools.
    * Docker services and workers (`20` to `30`) via the header `VERSION :` directive.
    * `Dockerfile` files (`16-docker-echo-webui/Dockerfile`, `20` to `30`, `docker-python-base`): must carry the `LABEL` block (`maintainer`, `version="A.B.C.X"`, `description`) positioned **at the very bottom of the file** (after the last `RUN` and `COPY`, right before `EXPOSE` / `CMD` / `ENTRYPOINT`) to align versioning without invalidating the upstream BuildKit cache.

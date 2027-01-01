@@ -1,596 +1,180 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { apiRequest } from '../http';
 
-type PromptItem = {
-	id?: string; // Prompt ID
+const PROMPTS_BASE = `${WEBUI_API_BASE_URL}/prompts`;
+
+export interface PromptAccessGrant {
+	id?: string;
+	resource_type?: string;
+	resource_id?: string;
+	principal_type: 'user' | 'anyone';
+	principal_id: string;
+	permission: 'read' | 'write';
+	created_at?: number;
+}
+
+export interface PromptUserInfo {
+	id: string;
+	name?: string;
+	email?: string;
+	role?: string;
+	profile_image_url?: string;
+}
+
+export interface PromptModel {
+	id: string;
 	command: string;
-	name: string; // Changed from title
+	user_id: string;
+	name: string;
 	content: string;
-	data?: object | null;
-	meta?: object | null;
-	access_grants?: object[];
-	version_id?: string | null; // Active version
-	commit_message?: string | null; // For history tracking
-	is_production?: boolean; // Whether to set new version as production
-};
+	data?: Record<string, unknown> | null;
+	meta?: Record<string, unknown> | null;
+	tags?: string[] | null;
+	is_active?: boolean | null;
+	version_id?: string | null;
+	created_at?: number | null;
+	updated_at?: number | null;
+	access_grants: PromptAccessGrant[];
+}
 
-type PromptHistoryItem = {
+export interface PromptAccessResponse extends PromptModel {
+	user?: PromptUserInfo | null;
+	write_access?: boolean | null;
+}
+
+export interface PromptAccessListResponse {
+	items: PromptAccessResponse[];
+	total: number;
+}
+
+export type PromptGrantInput = Pick<PromptAccessGrant, 'principal_type' | 'principal_id' | 'permission'>;
+
+export interface PromptForm {
+	command: string;
+	name: string;
+	content: string;
+	data?: Record<string, unknown> | null;
+	meta?: Record<string, unknown> | null;
+	tags?: string[] | null;
+	access_grants?: PromptGrantInput[] | null;
+	version_id?: string | null;
+	commit_message?: string | null;
+	is_production?: boolean | null;
+}
+
+export interface PromptMetadataForm {
+	name: string;
+	command: string;
+	tags?: string[] | null;
+}
+
+export interface PromptHistoryEntry {
 	id: string;
 	prompt_id: string;
-	parent_id: string | null;
-	snapshot: {
-		name: string;
-		content: string;
-		command: string;
-		data: object;
-		meta: object;
-		access_grants: object[];
-	};
+	parent_id?: string | null;
+	snapshot: Record<string, unknown>;
 	user_id: string;
-	commit_message: string | null;
+	commit_message?: string | null;
 	created_at: number;
-	user?: {
-		id: string;
-		name: string;
-		email: string;
-	};
-};
+	user?: PromptUserInfo | null;
+}
 
-type PromptDiff = {
-	from_id: string;
-	to_id: string;
-	from_snapshot: object;
-	to_snapshot: object;
-	content_diff: string[];
-	line_endings_only?: boolean;
-	name_changed: boolean;
-	access_grants_changed: boolean;
-};
+export interface PromptHistoryDiff {
+	diff?: string;
+	from_id?: string;
+	to_id?: string;
+	[key: string]: unknown;
+}
 
-export const createNewPrompt = async (token: string, prompt: PromptItem) => {
-	let error = null;
+export interface ListPromptsParams {
+	query?: string;
+	tag?: string;
+	view_option?: string;
+	order_by?: string;
+	direction?: 'asc' | 'desc' | string;
+	page?: number;
+}
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/create`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			...prompt,
-			command: prompt.command.startsWith('/') ? prompt.command.slice(1) : prompt.command
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+export const getPrompts = (token = ''): Promise<PromptModel[]> =>
+	apiRequest<PromptModel[]>(`${PROMPTS_BASE}/`, { method: 'GET', token });
 
-	if (error) {
-		throw error;
-	}
+export const getPromptTags = (token = ''): Promise<string[]> =>
+	apiRequest<string[]>(`${PROMPTS_BASE}/tags`, { method: 'GET', token });
 
-	return res;
-};
+export function listPrompts(token = '', params: ListPromptsParams = {}): Promise<PromptAccessListResponse> {
+	const qs = new URLSearchParams();
+	if (params.query) qs.set('query', params.query);
+	if (params.tag) qs.set('tag', params.tag);
+	if (params.view_option) qs.set('view_option', params.view_option);
+	if (params.order_by) qs.set('order_by', params.order_by);
+	if (params.direction) qs.set('direction', params.direction);
+	qs.set('page', String(params.page ?? 1));
+	return apiRequest<PromptAccessListResponse>(`${PROMPTS_BASE}/list?${qs.toString()}`, { method: 'GET', token });
+}
 
-export const getPrompts = async (token: string = '') => {
-	let error = null;
+export const createPrompt = (token: string, form: PromptForm): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/create`, { method: 'POST', token, json: form });
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+export const getPromptById = (token: string, promptId: string): Promise<PromptAccessResponse> =>
+	apiRequest<PromptAccessResponse>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}`, { method: 'GET', token });
 
-	if (error) {
-		throw error;
-	}
+export const updatePrompt = (token: string, promptId: string, form: PromptForm): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/update`, {
+		method: 'POST', token, json: form
+	});
 
-	return res;
-};
+export const updatePromptMeta = (token: string, promptId: string, form: PromptMetadataForm): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/update/meta`, {
+		method: 'POST', token, json: form
+	});
 
-export const getPromptTags = async (token: string = '') => {
-	let error = null;
+export const togglePrompt = (token: string, promptId: string): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/toggle`, { method: 'POST', token });
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/tags`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+export const deletePrompt = (token: string, promptId: string): Promise<boolean> =>
+	apiRequest<boolean>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/delete`, { method: 'DELETE', token });
 
-	if (error) {
-		throw error;
-	}
+export const getPromptHistory = (token: string, promptId: string, page = 0): Promise<PromptHistoryEntry[]> =>
+	apiRequest<PromptHistoryEntry[]>(
+		`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/history?page=${encodeURIComponent(page)}`,
+		{ method: 'GET', token }
+	);
 
-	return res;
-};
-
-export const getPromptItems = async (
-	token: string = '',
-	query: string | null,
-	viewOption: string | null,
-	selectedTag: string | null,
-	orderBy: string | null,
-	direction: string | null,
-	page: number,
-	signal?: AbortSignal
-) => {
-	let error = null;
-
-	const searchParams = new URLSearchParams();
-	if (query) {
-		searchParams.append('query', query);
-	}
-	if (viewOption) {
-		searchParams.append('view_option', viewOption);
-	}
-	if (selectedTag) {
-		searchParams.append('tag', selectedTag);
-	}
-	if (orderBy) {
-		searchParams.append('order_by', orderBy);
-	}
-	if (direction) {
-		searchParams.append('direction', direction);
-	}
-	if (page) {
-		searchParams.append('page', page.toString());
-	}
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/list?${searchParams.toString()}`, {
-		method: 'GET',
-		signal,
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			if (signal?.aborted) return null;
-			error = err;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getPromptList = async (token: string = '') => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/list`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getPromptById = async (token: string, promptId: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const updatePromptById = async (
-	token: string,
-	prompt: Omit<PromptItem, 'access_grants'>
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${prompt.id}/update`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({ ...prompt, access_grants: undefined })
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const updatePromptMetadata = async (
-	token: string,
-	promptId: string,
-	name: string,
-	command: string,
-	tags: string[] = []
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/update/meta`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({ name, command, tags })
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const setProductionPromptVersion = async (
-	token: string,
-	promptId: string,
-	version_id: string
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/update/version`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			version_id: version_id
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			console.log(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const togglePromptById = async (token: string, promptId: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/toggle`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const deletePromptById = async (token: string, promptId: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/delete`, {
-		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const updatePromptAccessGrants = async (
-	token: string,
-	promptId: string,
-	accessGrants: any[]
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/access/update`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({ access_grants: accessGrants })
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-// Prompt History APIs
-
-export const getPromptHistory = async (
-	token: string,
-	promptId: string,
-	page: number = 0
-): Promise<PromptHistoryItem[]> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/history?page=${page}`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const deletePromptHistoryVersion = async (
+export const getPromptHistoryEntry = (
 	token: string,
 	promptId: string,
 	historyId: string
-): Promise<boolean> => {
-	let error = null;
+): Promise<PromptHistoryEntry> =>
+	apiRequest<PromptHistoryEntry>(
+		`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/history/${encodeURIComponent(historyId)}`,
+		{ method: 'GET', token }
+	);
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/history/${historyId}`, {
-		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return false;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getPromptHistoryEntry = async (
-	token: string,
-	promptId: string,
-	historyId: string
-): Promise<PromptHistoryItem> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/history/${historyId}`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getPromptDiff = async (
+export const getPromptHistoryDiff = (
 	token: string,
 	promptId: string,
 	fromId: string,
 	toId: string
-): Promise<PromptDiff> => {
-	let error = null;
+): Promise<PromptHistoryDiff> =>
+	apiRequest<PromptHistoryDiff>(
+		`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/history/diff?${new URLSearchParams({ from_id: fromId, to_id: toId }).toString()}`,
+		{ method: 'GET', token }
+	);
 
-	const res = await fetch(
-		`${WEBUI_API_BASE_URL}/prompts/id/${promptId}/history/diff?from_id=${fromId}&to_id=${toId}`,
-		{
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
-			}
-		}
-	)
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
+export const restorePromptVersion = (token: string, promptId: string, versionId: string): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/update/version`, {
+		method: 'POST', token, json: { version_id: versionId }
+	});
 
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
+export const updatePromptAccess = (
+	token: string,
+	promptId: string,
+	accessGrants: PromptGrantInput[]
+): Promise<PromptModel> =>
+	apiRequest<PromptModel>(`${PROMPTS_BASE}/id/${encodeURIComponent(promptId)}/access/update`, {
+		method: 'POST', token, json: { access_grants: accessGrants }
+	});

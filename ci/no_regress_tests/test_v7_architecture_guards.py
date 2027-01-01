@@ -4,11 +4,12 @@
 """
 title: Tests des gardes AST d'architecture V7 (V7-08b)
 author: ECHO Framework Contributors
-version: 7.0.0.1
-description: Validation fonctionnelle sans mock des 5 passes AST V7 (#11..#15), is_chat_clone_locked et signature HostRuntime.link_existing_file_to_chat.
+version: 7.0.0.2
+description: Validation fonctionnelle sans mock des 6 passes AST V7 (#11..#16), is_chat_clone_locked et signature HostRuntime.link_existing_file_to_chat.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-16 — Bascule STORAGE_PATH vers echo_server/echo/storage.py et ajout du test de la passe #16 audit_zero_open_webui_references.
 # 7.0.0.1: Lot V7-08b — Couverture complète passante/bloquante des gardes AST #11..#15, verrou clone public et alignement signature storage.
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from _test_isolation import ModuleIsolationGuard
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = ROOT / "14-owui-libs"
 AUDIT_PATH = ROOT / "ci" / "audit_kiss_ssot.py"
-STORAGE_PATH = ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "storage.py"
+STORAGE_PATH = ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "storage.py"
 
 
 def _load_audit_module():
@@ -73,15 +74,15 @@ class TestV7ArchitectureGuards(unittest.TestCase):
                 "import sqlite3\nfrom echo_host_store import open_webui_db\nx = open_webui_db()\n",
             )
             _write(
-                root / "16-docker-echo-webui" / "v7_ui" / "src" / "Bad.svelte",
+                root / "16-docker-echo-webui" / "src" / "Bad.svelte",
                 "<script>\n  const res = fetch('/api/x');\n</script>\n",
             )
             _write(
-                root / "16-docker-echo-webui" / "v7_ui" / "src" / "Ok.svelte",
+                root / "16-docker-echo-webui" / "src" / "Ok.svelte",
                 "<script>\n  // fetch('/ignored')\n  const label = 'fetch(/in-string)';\n</script>\n",
             )
             _write(
-                root / "16-docker-echo-webui" / "v7_ui" / "src" / "lib" / "apis" / "ok.ts",
+                root / "16-docker-echo-webui" / "src" / "lib" / "apis" / "ok.ts",
                 "export const call = () => fetch('/api/ok');\n",
             )
             errors: list[str] = []
@@ -137,11 +138,11 @@ class TestV7ArchitectureGuards(unittest.TestCase):
                 "\n".join(["x = 1"] * 901) + "\n",
             )
             _write(
-                root / "16-docker-echo-webui" / "v7_ui" / "Ok.svelte",
+                root / "16-docker-echo-webui" / "src" / "Ok.svelte",
                 "\n".join(["<div/>"] * 600) + "\n",
             )
             _write(
-                root / "16-docker-echo-webui" / "v7_ui" / "TooBig.svelte",
+                root / "16-docker-echo-webui" / "src" / "TooBig.svelte",
                 "\n".join(["<div/>"] * 601) + "\n",
             )
             errors: list[str] = []
@@ -220,6 +221,36 @@ class TestV7ArchitectureGuards(unittest.TestCase):
             hr_params,
             {"user_id", "chat_id", "file_id", "file_path", "orig_name", "mime", "message_id"},
         )
+
+    def test_pass16_zero_open_webui_references(self) -> None:
+        owui_tok = "open_" + "webui"
+        owui_pkg = "open-" + "webui"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "14-owui-libs" / "bad_imp.py", f"import {owui_tok}.models\n")
+            _write(root / "14-owui-libs" / "bad_orm.py", "from sqlalchemy import text\n")
+            _write(
+                root / "14-owui-libs" / "bad_path.py",
+                f'P = "/app/backend/{owui_tok}/static"\n',
+            )
+            _write(
+                root / "14-owui-libs" / "ok_db.py",
+                f'"""Docstring mention /{owui_tok}/ is ignored."""\n'
+                f"def {owui_tok}_db():\n"
+                "    return None\n"
+                f"# 6.68.20: removed {owui_tok}.socket\n",
+            )
+            _write(root / "16-docker-echo-webui" / "package.json", f'{{"name": "{owui_pkg}"}}\n')
+            _write(root / "16-docker-echo-webui" / "UPSTREAM_LOCK.json", "{}\n")
+            errors: list[str] = []
+            self.audit.audit_zero_open_webui_references(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("ZERO_OWUI_IMPORT_FORBIDDEN", joined)
+            self.assertIn("ZERO_OWUI_ORM_IMPORT_FORBIDDEN", joined)
+            self.assertIn("ZERO_OWUI_PATH_LITERAL_FORBIDDEN", joined)
+            self.assertIn("OPEN_WEBUI_PACKAGE_JSON_LEAK", joined)
+            self.assertIn("OPEN_WEBUI_LEGACY_PATH_PRESENT", joined)
+            self.assertNotIn("ok_db.py", joined)
 
 
 if __name__ == "__main__":

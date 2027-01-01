@@ -1,23 +1,84 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
-	import Icon from '../FileNav/Icon.svelte';
+	import i18n from '$lib/i18n';
+	import { SHELL_LIMITS } from '$lib/constants';
+	import { convertHeicToJpeg, isHeicImage } from '$lib/utils/editorJson';
+	import Icon from '$lib/components/icons/Icon.svelte';
 
-	const i18n: any = getContext('i18n');
+	let {
+		show = false,
+		onFiles
+	}: {
+		show?: boolean;
+		onFiles?: (files: File[]) => void;
+	} = $props();
 
-	export let show = false;
+	export async function normalizeFiles(files: File[]): Promise<File[]> {
+		const out: File[] = [];
+		for (const file of files) {
+			if (isHeicImage(file)) {
+				try {
+					out.push(await convertHeicToJpeg(file));
+					continue;
+				} catch {
+					// Fallback to original file if conversion fails.
+				}
+			}
+			out.push(file);
+		}
+		return out;
+	}
+
+	export function createPastedTextFile(text: string): File {
+		const ts = Date.now();
+		return new File([text], `Pasted_Text_${ts}.txt`, {
+			type: 'text/plain',
+			lastModified: ts
+		});
+	}
+
+	export async function handleClipboardPaste(event: ClipboardEvent): Promise<File[]> {
+		const items = Array.from(event.clipboardData?.items ?? []);
+		const pastedFiles: File[] = [];
+		for (const item of items) {
+			if (item.kind === 'file') {
+				const f = item.getAsFile();
+				if (f) pastedFiles.push(f);
+			}
+		}
+		if (pastedFiles.length > 0) {
+			event.preventDefault();
+			const normalized = await normalizeFiles(pastedFiles);
+			onFiles?.(normalized);
+			return normalized;
+		}
+		const text = event.clipboardData?.getData('text/plain') ?? '';
+		if (text.length > SHELL_LIMITS.pastedTextCharLimit) {
+			event.preventDefault();
+			const file = createPastedTextFile(text);
+			onFiles?.([file]);
+			return [file];
+		}
+		return [];
+	}
 </script>
 
 {#if show}
 	<div
-		class="pointer-events-none absolute inset-0 z-50 bg-black/[0.02] dark:bg-white/[0.02]"
-		role="status"
-		aria-label={$i18n.t('Drag and Drop Container')}
+		class="pointer-events-none fixed inset-0 z-[130] flex items-center justify-center bg-gray-900/50 p-6 backdrop-blur-xs"
 	>
 		<div
-			class="absolute left-1/2 top-1/2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg bg-white/95 px-2.5 py-1.5 text-xs text-gray-600 shadow-sm ring-1 ring-black/5 dark:bg-gray-850/95 dark:text-gray-300 dark:ring-white/10"
+			class="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-white/80 bg-gray-900/80 px-8 py-10 text-center text-white shadow-2xl"
 		>
-			<Icon name="upload-tray" size={14} strokeWidth={1.5} />
-			<span class="truncate">{$i18n.t('Drop to upload')}</span>
+			<Icon name="file" className="size-10 text-white/90" />
+			<div class="text-base font-semibold">
+				{$i18n.t('echo.composer.drop_files_title', { defaultValue: 'Add files' })}
+			</div>
+			<div class="text-xs text-white/75">
+				{$i18n.t('echo.composer.drop_files_hint', {
+					defaultValue: 'Drop files here to attach them to the conversation.'
+				})}
+			</div>
 		</div>
 	</div>
 {/if}

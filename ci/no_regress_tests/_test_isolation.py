@@ -37,8 +37,7 @@ _ISOLATED_SUBTREES = tuple(
 )
 
 _PACKAGE_PREFIXES = (
-    "open_webui",
-    "sqlalchemy",
+    "echo_server",
     "core",
     "modules",
     "server",

@@ -1,34 +1,44 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext } from 'svelte';
-	const i18n = getContext<any>('i18n');
-	import { createEventDispatcher } from 'svelte';
-	import type { CalendarEventModel } from '$lib/apis/calendar';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import {
+		SCHEDULED_TASKS_CALENDAR_ID,
+		type CalendarEventModel
+	} from '$lib/apis/calendar';
+	import { dateFromNs } from '$lib/utils/schedule';
 
-	export let event: CalendarEventModel;
-	export let calendarColor: string | null = null;
+	let {
+		event,
+		color = '#3b82f6',
+		onclick
+	}: {
+		event: CalendarEventModel;
+		color?: string;
+		onclick?: (ev: CalendarEventModel) => void;
+	} = $props();
 
-	const dispatch = createEventDispatcher();
+	const isScheduled = $derived(event.calendar_id === SCHEDULED_TASKS_CALENDAR_ID);
+	const resolvedColor = $derived(event.color || (isScheduled ? '#8b5cf6' : color));
+	const timeLabel = $derived.by(() => {
+		if (event.all_day) return '';
+		const d = dateFromNs(event.start_at);
+		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	});
 </script>
 
-<Tooltip content="{event.title}{event.location ? ` · ${event.location}` : ''}">
-	<button
-		class="pointer-events-auto w-full text-left text-xs flex items-start gap-1.5 py-[0.0625rem] px-0.5 rounded-md
-			{event.meta?.automation_id ? 'opacity-60' : ''}
-			hover:bg-gray-50 dark:hover:bg-gray-800/50 transition truncate"
-		on:click|stopPropagation={() => dispatch('click', event)}
-	>
-		<span
-			class="shrink-0 size-[0.4375rem] rounded-full mt-[0.3125rem]"
-			style="background-color: {event.color || calendarColor || '#3b82f6'};"
-		></span>
-		<span class="truncate">
-			{#if !event.all_day}<span class="text-gray-500 dark:text-gray-400"
-					>{new Date(event.start_at / 1_000_000)
-						.toLocaleTimeString($i18n.language, { hour: 'numeric', minute: '2-digit' })
-						.replace(' ', '')}</span
-				>{/if}
-			{event.title}
-		</span>
-	</button>
-</Tooltip>
+<button
+	type="button"
+	onclick={(e) => {
+		e.stopPropagation();
+		onclick?.(event);
+	}}
+	style="border-left-color: {resolvedColor}; background-color: {resolvedColor}1a;"
+	class="flex w-full items-center gap-1 truncate rounded border-l-2 px-1.5 py-0.5 text-left text-[11px] leading-tight text-gray-900 transition hover:brightness-95 dark:text-gray-100 {event.is_cancelled ? 'line-through opacity-60' : ''}"
+>
+	{#if timeLabel}
+		<span class="shrink-0 font-mono text-[10px] opacity-75">{timeLabel}</span>
+	{/if}
+	<span class="truncate font-medium">{event.title}</span>
+	{#if isScheduled && event.meta?.status === 'error'}
+		<span class="ml-auto shrink-0 text-[10px] text-red-600 dark:text-red-400">!</span>
+	{/if}
+</button>

@@ -3,7 +3,6 @@ import { formatEchoDesktopEncoderLabel } from '$lib/apis/echo/desktop';
 import {
 	emptyTabs,
 	setMainChatTab,
-	openTab,
 	openTabInSidePanel,
 	activateTab,
 	findEchoDesktopTab,
@@ -96,8 +95,8 @@ describe('EchoDesktop tab helpers', () => {
 
 	it('deduplicateEchoDesktopTabs keeps state intact when two distinct devices are open', () => {
 		let state = setMainChatTab(emptyTabs(), true);
-		state = openTab(state, desktopTab('echo-desktop:pc-a', 'pc-a', 'PC A'));
-		state = openTab(state, desktopTab('echo-desktop:pc-b', 'pc-b', 'PC B'));
+		state = openTabInSidePanel(state, desktopTab('echo-desktop:pc-a', 'pc-a', 'PC A'));
+		state = openTabInSidePanel(state, desktopTab('echo-desktop:pc-b', 'pc-b', 'PC B'));
 
 		const deduped = deduplicateEchoDesktopTabs(state);
 		expect(deduped).toEqual(state);

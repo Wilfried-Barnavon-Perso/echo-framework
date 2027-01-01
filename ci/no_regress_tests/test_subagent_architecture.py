@@ -66,14 +66,7 @@ from echo_subagent_hub import (  # noqa: E402
 
 
 def _ensure_open_webui_stubs() -> None:
-    """Fournit des stubs minimaux pour open_webui.* hors conteneur Docker."""
-    if "open_webui.tools.builtin" in sys.modules:
-        return
-    try:
-        import open_webui.tools.builtin  # type: ignore  # noqa: F401
-        return
-    except Exception:
-        pass
+    """No-op compat V7 (stubs open_webui retirés)."""
     _shared_ensure_open_webui_stubs()
 
 

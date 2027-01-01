@@ -60,16 +60,16 @@ def _load_isolated_module(mod_name: str, file_path: Path, stubs: dict[str, types
 
 def _make_owui_wm_stubs(user_obj: Any = None) -> dict[str, types.ModuleType]:
     owui_pkg = types.ModuleType("open_webui")
-    echo_pkg = types.ModuleType("open_webui.echo")
+    echo_pkg = types.ModuleType("echo_server.echo")
     models_pkg = types.ModuleType("open_webui.models")
 
-    http_utils_mod = types.ModuleType("open_webui.echo.http_utils")
+    http_utils_mod = types.ModuleType("echo_server.echo.http_utils")
     http_utils_mod.get_echo_verified_user = lambda: user_obj
     http_utils_mod.resolve_api_lang = lambda *_a, **_kw: "fr"
     http_utils_mod.authenticate_echo_websocket = AsyncMock(return_value=None)
     http_utils_mod.resolve_authorized_chat_owner = AsyncMock(return_value=("u1", "u1", None))
 
-    runtime_mod = types.ModuleType("open_webui.echo.runtime")
+    runtime_mod = types.ModuleType("echo_server.echo.runtime")
     runtime_mod.ensure_echo_sys_path = lambda: None
 
     chats_mod = types.ModuleType("open_webui.models.chats")
@@ -78,9 +78,9 @@ def _make_owui_wm_stubs(user_obj: Any = None) -> dict[str, types.ModuleType]:
 
     stubs: dict[str, types.ModuleType] = {
         "open_webui": owui_pkg,
-        "open_webui.echo": echo_pkg,
-        "open_webui.echo.http_utils": http_utils_mod,
-        "open_webui.echo.runtime": runtime_mod,
+        "echo_server.echo": echo_pkg,
+        "echo_server.echo.http_utils": http_utils_mod,
+        "echo_server.echo.runtime": runtime_mod,
         "open_webui.models": models_pkg,
         "open_webui.models.chats": chats_mod,
     }
@@ -451,7 +451,7 @@ class TestGaugeFilterAndWmSnapshot(unittest.IsolatedAsyncioTestCase):
 
     async def test_wm_get_chat_snapshot_no_refresh_schedules_bg(self) -> None:
         user_obj = SimpleNamespace(id="u1")
-        wm_path = BACKEND_DIR / "open_webui" / "echo" / "routers" / "wm.py"
+        wm_path = BACKEND_DIR / "echo_server" / "echo" / "routers" / "wm.py"
         wm_mod = _load_isolated_module("test_wm_router_perf_mod", wm_path, _make_owui_wm_stubs(user_obj))
 
         fake_wm = MagicMock()
@@ -479,7 +479,7 @@ class TestGaugeFilterAndWmSnapshot(unittest.IsolatedAsyncioTestCase):
         spy_bg.assert_called_once_with("u1", "c1")
 
 
-_MOD_PATH = BACKEND_DIR / "open_webui" / "echo" / "chat_windowing.py"
+_MOD_PATH = BACKEND_DIR / "echo_server" / "echo" / "chat_windowing.py"
 
 
 _SPEC = importlib.util.spec_from_file_location("echo_chat_windowing", _MOD_PATH)

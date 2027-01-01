@@ -1,13 +1,6 @@
 # syntax=docker/dockerfile:1
-# Initialize device type args
-# use build args in the docker build command with --build-arg="BUILDARG=true"
-ARG USE_CUDA=false
-ARG USE_OLLAMA=false
 ARG USE_SLIM=false
 ARG USE_PERMISSION_HARDENING=false
-ARG USE_EMBEDDING_MODEL=""
-ARG USE_RERANKING_MODEL=""
-ARG USE_AUXILIARY_EMBEDDING_MODEL=""
 
 ARG BUILD_HASH=dev-build
 ARG BUILD_CHANNEL=unknown
@@ -15,16 +8,14 @@ ARG BUILD_CHANNEL=unknown
 ARG UID=0
 ARG GID=0
 
-######## WebUI frontend ########
+######## ECHO-UI V7 frontend ########
 FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 ARG BUILD_HASH
 ARG BUILD_CHANNEL
 ARG USE_SLIM
-ARG UID
-ARG GID
 
-# Set Node.js options (heap limit Allocation failed - JavaScript heap out of memory)
-ENV NODE_OPTIONS="--max-old-space-size=6144"
+# Set Node.js options (heap limit for full SPA + Zone A build)
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 
 WORKDIR /app
 
@@ -36,15 +27,13 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund
 
-COPY crypto ./crypto
 COPY scripts ./scripts
 COPY src ./src
 COPY static ./static
-COPY postcss.config.js svelte.config.js tailwind.config.js tsconfig.json vite.config.ts UI_VERSION CHANGELOG.md LICENSE LICENSE_HISTORY ./
+COPY postcss.config.js svelte.config.js tailwind.config.js tsconfig.json vite.config.ts UI_VERSION CHANGELOG.md ./
 ENV APP_BUILD_HASH=${BUILD_HASH}
 ENV APP_BUILD_CHANNEL=${BUILD_CHANNEL}
-RUN npm run crypto:verify && \
-    node --max-old-space-size=6144 node_modules/vite/bin/vite.js build && \
+RUN node --max-old-space-size=4096 node_modules/vite/bin/vite.js build && \
     if [ "$USE_SLIM" = "true" ]; then find build -type f -name '*.map' -delete; fi
 
 ######## ECHO Desktop Agent (Windows x64 cross-compile, CGO_ENABLED=0) ########
@@ -86,70 +75,24 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         -o /out/EchoDesktopAgent-Setup.exe ./cmd/echo-desktop-agent && \
     printf '{"version":"%s","filename":"EchoDesktopAgent-Setup.exe","platform":"windows-x64"}\n' "${AGENT_VER}" > /out/manifest.json
 
-######## WebUI backend ########
-FROM python:3.12-slim-trixie AS base
+######## ECHO-UI V7 backend (echo_server, Python 3.14) ########
+FROM python:3.14-slim-trixie AS base
 
-# Use args
-ARG USE_CUDA
-ARG USE_OLLAMA
-ARG USE_SLIM
 ARG USE_PERMISSION_HARDENING
-ARG USE_EMBEDDING_MODEL
-ARG USE_RERANKING_MODEL
-ARG USE_AUXILIARY_EMBEDDING_MODEL
 ARG UID
 ARG GID
 
-# Python settings
-ENV PYTHONUNBUFFERED=1
-
-## Basis ##
-ENV ENV=prod \
+ENV PYTHONUNBUFFERED=1 \
+    ENV=prod \
     PORT=8080 \
-    # pass build args to the build
-    USE_OLLAMA_DOCKER=${USE_OLLAMA} \
-    USE_CUDA_DOCKER=${USE_CUDA} \
-    USE_SLIM_DOCKER=${USE_SLIM} \
-    USE_EMBEDDING_MODEL_DOCKER=${USE_EMBEDDING_MODEL} \
-    USE_RERANKING_MODEL_DOCKER=${USE_RERANKING_MODEL} \
-    USE_AUXILIARY_EMBEDDING_MODEL_DOCKER=${USE_AUXILIARY_EMBEDDING_MODEL} \
-    VECTOR_DB="qdrant" \
-    ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS="false"
-
-## Basis URL Config ##
-ENV OLLAMA_BASE_URL="/ollama" \
-    OPENAI_API_BASE_URL=""
-
-## API Key and Security Config ##
-ENV OPENAI_API_KEY="" \
     WEBUI_SECRET_KEY="" \
     SCARF_NO_ANALYTICS=true \
     DO_NOT_TRACK=true \
     ANONYMIZED_TELEMETRY=false
 
-#### Other models #########################################################
-## whisper TTS model settings ##
-ENV WHISPER_MODEL="base" \
-    WHISPER_MODEL_DIR="/app/backend/data/cache/whisper/models"
-
-## RAG Embedding model settings ##
-ENV RAG_EMBEDDING_MODEL="$USE_EMBEDDING_MODEL_DOCKER" \
-    RAG_RERANKING_MODEL="$USE_RERANKING_MODEL_DOCKER" \
-    AUXILIARY_EMBEDDING_MODEL="$USE_AUXILIARY_EMBEDDING_MODEL_DOCKER" \
-    SENTENCE_TRANSFORMERS_HOME="/app/backend/data/cache/embedding/models"
-
-## Hugging Face download cache ##
-ENV HF_HOME="/app/backend/data/cache/embedding/models"
-
-## Torch Extensions ##
-# ENV TORCH_EXTENSIONS_DIR="/.cache/torch_extensions"
-
-#### Other models ##########################################################
-
 WORKDIR /app/backend
 
 ENV HOME=/root
-# Create user and group if not root
 RUN if [ $UID -ne 0 ]; then \
     if [ $GID -ne 0 ]; then \
     addgroup --gid $GID app; \
@@ -157,24 +100,15 @@ RUN if [ $UID -ne 0 ]; then \
     adduser --uid $UID --gid $GID --home $HOME --disabled-password --no-create-home app; \
     fi
 
-# Make sure the user has access to the app and root directory
 RUN chown -R $UID:$GID /app $HOME
 
-# Slim cannot bundle a local model server or GPU runtime.
-RUN if [ "$USE_SLIM" = "true" ] && { [ "$USE_CUDA" = "true" ] || [ "$USE_OLLAMA" = "true" ]; }; then \
-    echo "USE_SLIM cannot be combined with USE_CUDA or USE_OLLAMA" >&2; exit 1; fi
-
-# Keep the slim runtime free of local document/audio processing tools.
-# Git-based tool requirements require the standard image.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     curl jq ca-certificates git ffmpeg pandoc \
     && rm -rf /var/lib/apt/lists/*
 
-# install python dependencies
 COPY --chown=$UID:$GID ./backend/requirements.txt ./
 
-# Set UV_LINK_MODE to copy to prevent 0-byte file corruption in QEMU arm64 cross-builds
 ENV UV_LINK_MODE=copy
 
 RUN --mount=from=ghcr.io/astral-sh/uv:0.12.10,source=/uv,target=/bin/uv \
@@ -189,28 +123,21 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.12.10,source=/uv,target=/bin/uv \
     if [ -d /app/backend/data/cache ]; then chmod -R a+rX /app/backend/data/cache; fi; \
     rm -rf /var/lib/apt/lists/*;
 
-# copy built frontend files
 COPY --chown=$UID:$GID --from=build /app/build /app/build
-# copy compiled ECHO Desktop Windows agent + manifest
 COPY --chown=$UID:$GID --from=desktop-agent-build /out /app/static/desktop
 COPY --chown=$UID:$GID CHANGELOG.md /app/CHANGELOG.md
-COPY --chown=$UID:$GID LICENSE /app/LICENSE
-COPY --chown=$UID:$GID LICENSE_HISTORY /app/LICENSE_HISTORY
 COPY --chown=$UID:$GID package.json /app/package.json
 COPY --chown=$UID:$GID UI_VERSION /app/UI_VERSION
 
-# copy backend files directly from build context (decoupled from frontend stage)
 COPY --chown=$UID:$GID ./backend .
-RUN chgrp -R 0 /app/backend/open_webui/static && \
-    chmod -R g=u /app/backend/open_webui/static
+RUN mkdir -p /app/backend/echo_server/static && \
+    chgrp -R 0 /app/backend/echo_server/static && \
+    chmod -R g=u /app/backend/echo_server/static
 
 EXPOSE 8080
 
 HEALTHCHECK CMD curl --silent --fail http://localhost:${PORT:-8080}/health | jq -ne 'input.status == true' || exit 1
 
-# Minimal, atomic permission hardening for OpenShift (arbitrary UID):
-# - Group 0 owns /app and /root
-# - Directories are group-writable and have SGID so new files inherit GID 0
 RUN if [ "$USE_PERMISSION_HARDENING" = "true" ]; then \
     set -eux; \
     chgrp -R 0 /app /root || true; \
@@ -226,7 +153,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="6.69.17.1"
-LABEL description="ECHO-UI (Open WebUI v0.13.2 Fork)"
+LABEL version="7.0.0.1"
+LABEL description="ECHO-UI V7 (Apache License 2.0)"
 
-CMD [ "bash", "start.sh"]
+CMD ["python3", "-m", "uvicorn", "echo_server.app:app", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]

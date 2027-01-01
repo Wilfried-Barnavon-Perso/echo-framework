@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import json
 import os
 import secrets
 import sqlite3
@@ -15,7 +14,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from typing import Any, Literal, Mapping, Optional
+from typing import Any, Mapping
 from unittest import mock
 
 REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
@@ -115,12 +114,14 @@ def load_telemetry_router(
     restore_sys_path: bool = False,
     return_user_dep: bool = False,
 ) -> Any:
-    """Charge un routeur ECHO (par défaut telemetry.py) avec stubs open_webui isolés via patch.dict."""
-    target_path = router_path or (BACKEND_DIR / "open_webui" / "echo" / "routers" / "telemetry.py")
-    pkg_owui = types.ModuleType("open_webui")
-    pkg_echo = types.ModuleType("open_webui.echo")
-    mod_http = types.ModuleType("open_webui.echo.http_utils")
-    mod_runtime = types.ModuleType("open_webui.echo.runtime")
+    """Charge un routeur ECHO (par défaut telemetry.py) avec stubs echo_server isolés via patch.dict."""
+    target_path = router_path or (BACKEND_DIR / "echo_server" / "echo" / "routers" / "telemetry.py")
+    pkg_es = types.ModuleType("echo_server")
+    pkg_es.__path__ = []  # type: ignore[attr-defined]
+    pkg_echo = types.ModuleType("echo_server.echo")
+    pkg_echo.__path__ = []  # type: ignore[attr-defined]
+    mod_http = types.ModuleType("echo_server.echo.http_utils")
+    mod_runtime = types.ModuleType("echo_server.echo.runtime")
 
     mod_http.get_echo_verified_user = lambda: None
     mod_http.resolve_api_lang = lambda request=None, user=None: "fr"
@@ -133,10 +134,10 @@ def load_telemetry_router(
     mod_runtime.ensure_echo_sys_path = _ensure_echo_sys_path
 
     stubs = {
-        "open_webui": pkg_owui,
-        "open_webui.echo": pkg_echo,
-        "open_webui.echo.http_utils": mod_http,
-        "open_webui.echo.runtime": mod_runtime,
+        "echo_server": pkg_es,
+        "echo_server.echo": pkg_echo,
+        "echo_server.echo.http_utils": mod_http,
+        "echo_server.echo.runtime": mod_runtime,
     }
     orig_path = list(sys.path)
     try:
@@ -155,18 +156,78 @@ def load_telemetry_router(
 
 
 def load_chat_views_module(mod_name: str = "echo_test_chat_views") -> types.ModuleType:
-    """Charge open_webui/models/chat_views.py avec une classe Base factice autonome."""
-    db_stub = types.ModuleType("open_webui.internal.db")
-    db_stub.Base = type("Base", (), {})
-    return load_module_with_stubs(
-        mod_name,
-        BACKEND_DIR / "open_webui" / "models" / "chat_views.py",
-        {
-            "open_webui": types.ModuleType("open_webui"),
-            "open_webui.internal": types.ModuleType("open_webui.internal"),
-            "open_webui.internal.db": db_stub,
-        },
-    )
+    """Expose un proxy léger compat V7 sur echo_host_store.HostChatViews + schémas Pydantic stricts."""
+    from typing import Any, Literal, Optional
+    from pydantic import BaseModel, ConfigDict, model_validator
+
+    libs_str = str(LIBS_DIR)
+    if libs_str not in sys.path:
+        sys.path.insert(0, libs_str)
+    import echo_host_store
+
+    class _PanelTab(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        id: str
+        kind: Literal[
+            "chat",
+            "preview",
+            "voice",
+            "terminal",
+            "echo-codex",
+            "echo-browser",
+            "echo-cognition",
+            "echo-canvas",
+            "echo-desktop",
+            "echo-side-chat",
+            "echo-sftp",
+        ]
+        label: str = ""
+        chatId: Optional[str] = None
+        sideChatId: Optional[str] = None
+        desktopDeviceId: Optional[str] = None
+        terminalId: Optional[str] = None
+        terminalMode: Optional[Literal["local", "ssh", "windows"]] = None
+        terminalAccountId: Optional[str] = None
+        terminalDeviceId: Optional[str] = None
+        terminalTarget: Optional[str] = None
+        agentLocked: Optional[bool] = None
+
+    class _PanelGroup(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        id: str
+        tabIds: list[str]
+        activeId: str
+
+    class _Panels(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        tabs: list[_PanelTab]
+        activeId: str
+        history: list[str]
+        groups: list[_PanelGroup]
+        activeGroupId: str
+        layout: dict[str, Any]
+
+    class _ChatViewState(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        schemaVersion: int
+        selectedTerminalId: Optional[str] = None
+        panels: _Panels
+
+        @model_validator(mode="after")
+        def _validate_via_host_store(self) -> "_ChatViewState":
+            echo_host_store.validate_chat_view_state(self.model_dump())
+            return self
+
+    class _ChatViewStateForm(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        state: _ChatViewState
+
+    mod = types.ModuleType(mod_name)
+    mod.HostChatViews = echo_host_store.HostChatViews
+    mod.validate_chat_view_state = echo_host_store.validate_chat_view_state
+    mod.PanelTab = _PanelTab
+    mod.ChatViewStateForm = _ChatViewStateForm
+    return mod
 
 
 def load_terminals_router_module(
@@ -174,7 +235,7 @@ def load_terminals_router_module(
     *,
     api_lang: str | None = None,
 ) -> types.ModuleType:
-    """Charge open_webui/echo/routers/terminals.py avec stubs légers pour auth, DB et Chats."""
+    """Charge echo_server/echo/routers/terminals.py avec stubs légers pour auth, DB et Chats."""
     if mod_name in sys.modules:
         return sys.modules[mod_name]
 
@@ -188,42 +249,34 @@ def load_terminals_router_module(
         _ = (websocket, reject_code)
         return None
 
-    http_utils_stub = types.ModuleType("open_webui.echo.http_utils")
+    pkg_es = types.ModuleType("echo_server")
+    pkg_es.__path__ = []  # type: ignore[attr-defined]
+    pkg_echo = types.ModuleType("echo_server.echo")
+    pkg_echo.__path__ = []  # type: ignore[attr-defined]
+    http_utils_stub = types.ModuleType("echo_server.echo.http_utils")
     http_utils_stub.get_echo_verified_user = _default_user
     http_utils_stub.authenticate_echo_websocket_with_payload = _default_ws_auth
-    if api_lang is not None:
-        http_utils_stub.resolve_api_lang = lambda req=None, usr=None: api_lang
+    http_utils_stub.resolve_api_lang = lambda req=None, usr=None: api_lang or "fr"
 
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
-    class _HostRuntimeStub:
-        @staticmethod
-        def get_app():
-            return None
-
-        @staticmethod
-        async def has_active_tasks(redis, chat_id):
-            return False
-
-        @staticmethod
-        async def get_pending_socket_interaction_chat_ids(chat_ids):
-            return set()
-
-    host_store_stub = types.ModuleType("echo_host_store")
-    host_store_stub.HostChats = _ChatsStub
-    host_store_stub.HostRuntime = _HostRuntimeStub
+    libs_str = str(LIBS_DIR)
+    if libs_str not in sys.path:
+        sys.path.insert(0, libs_str)
+    import echo_host_store
 
     return load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "terminals.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "terminals.py",
         {
-            "open_webui": types.ModuleType("open_webui"),
-            "open_webui.echo": types.ModuleType("open_webui.echo"),
-            "open_webui.echo.http_utils": http_utils_stub,
-            "open_webui.echo.runtime": runtime_stub,
-            "echo_host_store": host_store_stub,
+            "echo_server": pkg_es,
+            "echo_server.echo": pkg_echo,
+            "echo_server.echo.http_utils": http_utils_stub,
+            "echo_server.echo.runtime": runtime_stub,
+            "echo_host_store": echo_host_store,
         },
+        include_sqlalchemy_stubs=False,
     )
 
 
@@ -284,154 +337,10 @@ def ensure_open_webui_stubs(
     saved_chat_id_checks_local: bool = False,
     extra_modules: Mapping[str, Any] | None = None,
 ) -> None:
-    """Installe le socle commun open_webui.* dans sys.modules hors conteneur Docker."""
-    from pydantic import BaseModel, Field
-
-    if "open_webui.tools.builtin" in sys.modules:
-        if not pydantic_task_item:
-            if extra_modules:
-                sys.modules.update(extra_modules)
-            return
-        existing = getattr(sys.modules["open_webui.tools.builtin"], "TaskItem", None)
-        if isinstance(existing, type) and issubclass(existing, BaseModel):
-            if extra_modules:
-                sys.modules.update(extra_modules)
-            return
-
-    def _sync_noop(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    async def _async_noop(*args: Any, **kwargs: Any) -> str:
-        return json.dumps({"status": "success"})
-
-    builtin_noop = _async_noop if async_builtin_noop else _sync_noop
-
-    if pydantic_task_item:
-        class _TaskItem(BaseModel):
-            id: Optional[str] = Field(None, description="Task ID")
-            content: str = Field(..., description="Task content")
-            status: Literal["pending", "in_progress", "completed", "cancelled"] = Field(
-                "pending", description="Status"
-            )
-    else:
-        class _TaskItem:  # type: ignore[no-redef]
-            pass
-
-    class _FolderForm:
-        def __init__(self, name: str = "") -> None:
-            self.name = name
-
-    class _DummyChats:
-        @staticmethod
-        async def get_chat_by_id_and_user_id(*args: Any, **kwargs: Any) -> None:
-            return None
-
-        @staticmethod
-        async def get_chat_list_by_user_id_and_tag_name(*args: Any, **kwargs: Any) -> list[Any]:
-            return []
-
-    mod_root = sys.modules.get("open_webui") or types.ModuleType("open_webui")
-    if not hasattr(mod_root, "__path__"):
-        mod_root.__path__ = []  # type: ignore[attr-defined]
-    mod_tools = sys.modules.get("open_webui.tools") or types.ModuleType("open_webui.tools")
-    mod_builtin = (
-        sys.modules.get("open_webui.tools.builtin")
-        or types.ModuleType("open_webui.tools.builtin")
-    )
-    for fn_name in (
-        "search_calendar_events",
-        "create_calendar_event",
-        "update_calendar_event",
-        "delete_calendar_event",
-        "create_automation",
-        "update_automation",
-        "toggle_automation",
-        "delete_automation",
-        "create_tasks",
-        "update_task",
-    ):
-        if not hasattr(mod_builtin, fn_name):
-            setattr(mod_builtin, fn_name, builtin_noop)
-    if not hasattr(mod_builtin, "_get_user_tz"):
-        mod_builtin._get_user_tz = lambda user_dict: "UTC"
-    if not hasattr(mod_builtin, "_ns_to_dt"):
-        mod_builtin._ns_to_dt = lambda ns, tz: f"ts:{ns}"
-    mod_builtin.TaskItem = _TaskItem
-
-    mod_models = sys.modules.get("open_webui.models") or types.ModuleType("open_webui.models")
-    if not hasattr(mod_models, "__path__"):
-        mod_models.__path__ = []  # type: ignore[attr-defined]
-    mod_folders = (
-        sys.modules.get("open_webui.models.folders")
-        or types.ModuleType("open_webui.models.folders")
-    )
-    if not hasattr(mod_folders, "Folders"):
-        mod_folders.Folders = object
-    mod_folders.FolderForm = _FolderForm
-    mod_tags = sys.modules.get("open_webui.models.tags") or types.ModuleType("open_webui.models.tags")
-    if not hasattr(mod_tags, "Tags"):
-        mod_tags.Tags = object
-    mod_chats = (
-        sys.modules.get("open_webui.models.chats")
-        or types.ModuleType("open_webui.models.chats")
-    )
-    if not hasattr(mod_chats, "Chats"):
-        mod_chats.Chats = _DummyChats
-    if not hasattr(mod_chats, "is_internal_chat"):
-        mod_chats.is_internal_chat = lambda *args, **kwargs: False
-    mod_auto = (
-        sys.modules.get("open_webui.models.automations")
-        or types.ModuleType("open_webui.models.automations")
-    )
-    if not hasattr(mod_auto, "Automations"):
-        mod_auto.Automations = object
-    mod_cal = (
-        sys.modules.get("open_webui.models.calendar")
-        or types.ModuleType("open_webui.models.calendar")
-    )
-    if not hasattr(mod_cal, "CalendarEvents"):
-        mod_cal.CalendarEvents = object
-    mod_utils = sys.modules.get("open_webui.utils") or types.ModuleType("open_webui.utils")
-    if not hasattr(mod_utils, "__path__"):
-        mod_utils.__path__ = []  # type: ignore[attr-defined]
-    mod_chat_id = (
-        sys.modules.get("open_webui.utils.chat_id")
-        or types.ModuleType("open_webui.utils.chat_id")
-    )
-    if not hasattr(mod_chat_id, "is_saved_chat_id"):
-        if saved_chat_id_checks_local:
-            mod_chat_id.is_saved_chat_id = (
-                lambda cid: bool(cid) and not str(cid).startswith("local:")
-            )
-        else:
-            mod_chat_id.is_saved_chat_id = lambda *args, **kwargs: True
-
-    stubs: dict[str, Any] = {
-        "open_webui": mod_root,
-        "open_webui.tools": mod_tools,
-        "open_webui.tools.builtin": mod_builtin,
-        "open_webui.models": mod_models,
-        "open_webui.models.folders": mod_folders,
-        "open_webui.models.tags": mod_tags,
-        "open_webui.models.chats": mod_chats,
-        "open_webui.models.automations": mod_auto,
-        "open_webui.models.calendar": mod_cal,
-        "open_webui.utils": mod_utils,
-        "open_webui.utils.chat_id": mod_chat_id,
-    }
-    if include_channels:
-        mod_channels = (
-            sys.modules.get("open_webui.utils.channels")
-            or types.ModuleType("open_webui.utils.channels")
-        )
-        if not hasattr(mod_channels, "extract_mentions"):
-            mod_channels.extract_mentions = lambda content: []
-        if not hasattr(mod_channels, "replace_mentions"):
-            mod_channels.replace_mentions = lambda content: content
-        stubs["open_webui.utils.channels"] = mod_channels
+    """No-op compat V7 (les tests V7 utilisent directement echo_host_store et echo_server)."""
+    _ = (pydantic_task_item, include_channels, async_builtin_noop, saved_chat_id_checks_local)
     if extra_modules:
-        stubs.update(extra_modules)
-    sys.modules.update(stubs)
+        sys.modules.update(extra_modules)
 
 
 def init_host_webui_db(

@@ -1,533 +1,126 @@
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { resolveLocalizedResource, resolveLocalizedFunction } from '$lib/utils/localizedContent';
-	import { functions as localizedFunctions } from '$lib/stores';
-	import { getContext, onDestroy, onMount, tick } from 'svelte';
-	import { fly } from 'svelte/transition';
-
+	import i18n from '$lib/i18n';
+	import Icon from '$lib/components/icons/Icon.svelte';
 	import {
-		config,
-		user,
-		tools as _tools,
-		toolServers
-	} from '$lib/stores';
+		TOOL_PERMISSION_MODES,
+		getToolPermissionLabelKey,
+		type ToolPermissionMode
+	} from '$lib/utils/toolPermissions';
+	import type { ToolItem } from '$lib/types';
 
-	import { deleteOAuthSession } from '$lib/apis/auths';
-	import { getTools } from '$lib/apis/tools';
+	let {
+		show = $bindable(false),
+		tools = [],
+		selectedToolIds = $bindable<string[]>([]),
+		permissionMode = $bindable<ToolPermissionMode>('auto'),
+		onOpenValves,
+		onOpenOrchestratorValves
+	}: {
+		show?: boolean;
+		tools?: ToolItem[];
+		selectedToolIds?: string[];
+		permissionMode?: ToolPermissionMode;
+		onOpenValves?: (toolId: string) => void;
+		onOpenOrchestratorValves?: () => void;
+	} = $props();
 
-	import { toast } from 'svelte-sonner';
-
-	import Knobs from '$lib/components/icons/Knobs.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Switch from '$lib/components/common/Switch.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
-	import SearchInput from './InputMenu/SearchInput.svelte';
-	import Wrench from '$lib/components/icons/Wrench.svelte';
-	import Sparkles from '$lib/components/icons/Sparkles.svelte';
-	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
-	import Photo from '$lib/components/icons/Photo.svelte';
-	import Terminal from '$lib/components/icons/Terminal.svelte';
-	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
-	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
-	import LinkSlash from '$lib/components/icons/LinkSlash.svelte';
-
-	const i18n = getContext('i18n') as any;
-
-	type IntegrationItem = {
-		id: string;
-		name: string;
-		description?: string;
-		meta?: { description?: string };
-		is_active?: boolean;
-		authenticated?: boolean;
-		has_user_valves?: boolean;
-		[key: string]: any;
-	};
-
-	export let selectedToolIds: string[] = [];
-
-	export let selectedModels: string[] = [];
-	export let fileUploadCapableModels: string[] = [];
-	export let oauthRedirectHandler: Function = () => {};
-
-	export let toggleFilters: {
-		id: string;
-		name: string;
-		description?: string;
-		icon?: string;
-		has_user_valves?: boolean;
-	}[] = [];
-	export let selectedFilterIds: string[] = [];
-
-	export let showWebSearchButton = false;
-	export let webSearchEnabled = false;
-	export let showImageGenerationButton = false;
-	export let imageGenerationEnabled = false;
-	export let showCodeInterpreterButton = false;
-	export let codeInterpreterEnabled = false;
-
-	export let onShowValves: Function;
-	export let onWebSearchToggle: Function = () => {};
-
-	export let show = false;
-	export let tab = '';
-
-	let tools: Record<string, IntegrationItem> | null = null;
-	let toolQuery = '';
-	let searchedToolQuery = '';
-	let toolSearchDebounceTimer: ReturnType<typeof setTimeout>;
-	let toolRequestId = 0;
-
-	$: toolIds = Object.keys(tools ?? {});
-
-	$: if (show && toolQuery !== searchedToolQuery) {
-		scheduleToolSearch();
+	function toggleTool(id: string) {
+		selectedToolIds = selectedToolIds.includes(id)
+			? selectedToolIds.filter((item) => item !== id)
+			: [...selectedToolIds, id];
 	}
-
-	// This content mounts already open; initialize after the derived lists have been set up.
-	onMount(() => {
-		void init();
-	});
-
-	let fileUploadEnabled = true;
-	$: fileUploadEnabled =
-		fileUploadCapableModels.length === selectedModels.length &&
-		($user?.role === 'admin' || $user?.permissions?.chat?.file_upload);
-
-	const init = async () => {
-		await loadTools();
-	};
-
-	const setTools = (toolItems: IntegrationItem[] | null, query = '') => {
-		const q = query.trim().toLowerCase();
-		const items = (toolItems ?? [])
-			.filter(
-				(tool) =>
-					!q ||
-					`${tool.name} ${resolveLocalizedResource(tool, $i18n.language)} ${resolveLocalizedResource(tool, $i18n.language, 'description')}`
-						.toLowerCase()
-						.includes(q)
-			)
-			.reduce<Record<string, IntegrationItem>>((a, tool) => {
-				a[tool.id] = {
-					...tool,
-					name: tool.name,
-					description: tool.meta?.description
-				};
-				return a;
-			}, {});
-
-		for (const serverIdx in ($toolServers ?? []) as any[]) {
-			const server = (($toolServers ?? []) as any[])[serverIdx];
-			if (server.info) {
-				const name = server?.info?.title ?? server.url;
-				if (q && !name.toLowerCase().includes(q)) {
-					continue;
-				}
-
-				items[`direct_server:${serverIdx}`] = {
-					id: `direct_server:${serverIdx}`,
-					name,
-					description: server.info.description ?? ''
-				};
-			}
-		}
-
-		tools = items;
-
-		if (!q) {
-			selectedToolIds = selectedToolIds.filter((id) => Object.keys(tools ?? {}).includes(id));
-		}
-	};
-
-	const loadTools = async (query = toolQuery) => {
-		const requestId = ++toolRequestId;
-		const q = query.trim();
-		searchedToolQuery = query;
-
-		if ($_tools === null) {
-			await _tools.set(await getTools(localStorage.token));
-		}
-		if (requestId !== toolRequestId) return;
-		setTools($_tools, q);
-	};
-
-	const scheduleToolSearch = () => {
-		clearTimeout(toolSearchDebounceTimer);
-		toolSearchDebounceTimer = setTimeout(() => {
-			loadTools();
-		}, 200);
-	};
-
-	const toggleTool = async (toolId: string, e: MouseEvent) => {
-		const tool = tools?.[toolId];
-		if (!tool) return;
-
-		if (!(tool.authenticated ?? true)) {
-			e.preventDefault();
-
-			const parts = toolId.split(':');
-			oauthRedirectHandler({
-				id: toolId,
-				serverId: parts.at(-1) ?? toolId,
-				authType: parts.length > 1 ? (parts[0] === 'server' ? parts[1] : parts[0]) : null
-			});
-			return;
-		}
-
-		const state = !selectedToolIds.includes(toolId);
-		await tick();
-
-		if (state) {
-			selectedToolIds = [...selectedToolIds, toolId];
-		} else {
-			selectedToolIds = selectedToolIds.filter((id) => id !== toolId);
-		}
-	};
-
-	onDestroy(() => {
-		clearTimeout(toolSearchDebounceTimer);
-	});
 </script>
 
-{#if tab === ''}
-	<div class="h-px mx-1 my-1 bg-gray-100 dark:bg-gray-800"></div>
-	<div in:fly={{ x: -20, duration: 150 }}>
-		{#if tools}
-			{#if Object.keys(tools).length > 0}
-				<button
-					role="menuitem"
-					class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-					on:click={() => {
-						tab = 'tools';
-					}}
-				>
-					<Wrench />
-
-					<div class="flex items-center w-full justify-between">
-						<div class=" line-clamp-1">
-							{$i18n.t('Tools')}
-							<span class="ml-0.5 text-gray-500">{Object.keys(tools).length}</span>
-						</div>
-
-						<div class="flex shrink-0 items-center gap-2 text-gray-500">
-							{#if selectedToolIds.length > 0}
-								<span class="text-xs">
-									{$i18n.t('{{COUNT}} selected', { COUNT: selectedToolIds.length })}
-								</span>
-							{/if}
-							<ChevronRight />
-						</div>
-					</div>
-				</button>
-			{/if}
-		{:else}
-			<div class="py-4">
-				<Spinner />
-			</div>
+<div class="relative">
+	<button
+		type="button"
+		aria-label={$i18n.t('echo.composer.integrations', { defaultValue: 'Tools & settings' })}
+		onclick={() => (show = !show)}
+		class="flex h-8 items-center gap-1 rounded-full px-2 text-xs text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+	>
+		<Icon name="settings" className="size-3.5" />
+		{#if selectedToolIds.length > 0}
+			<span class="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+				{selectedToolIds.length}
+			</span>
 		{/if}
+	</button>
 
-		{#if toggleFilters && toggleFilters.length > 0}
-			{#each toggleFilters.sort( (a, b) => a.name.localeCompare( b.name, undefined, { sensitivity: 'base' } ) ) as filter, filterIdx (filter.id)}
-				<Tooltip
-					content={resolveLocalizedFunction(
-						filter,
-						$localizedFunctions,
-						$i18n.language,
-						'description'
-					)}
-					placement="top-start"
-				>
-					<div
-						class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40 has-[[role^=menuitem]:focus-visible]:outline-2 has-[[role^=menuitem]:focus-visible]:-outline-offset-2 has-[[role^=menuitem]:focus-visible]:outline-blue-500"
-						role="presentation"
-						on:click={() => {
-							if (selectedFilterIds.includes(filter.id)) {
-								selectedFilterIds = selectedFilterIds.filter((id) => id !== filter.id);
-							} else {
-								selectedFilterIds = [...selectedFilterIds, filter.id];
-							}
-						}}
-					>
+	{#if show}
+		<div
+			class="absolute bottom-full left-0 z-50 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-2 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+		>
+			<div class="mb-2">
+				<div class="px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+					{$i18n.t('echo.composer.tool_permissions', { defaultValue: 'Tool permissions' })}
+				</div>
+				<div class="grid grid-cols-3 gap-1">
+					{#each TOOL_PERMISSION_MODES as mode (mode)}
 						<button
 							type="button"
-							class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
-							role="menuitemcheckbox"
-							aria-checked={selectedFilterIds.includes(filter.id)}
+							onclick={() => (permissionMode = mode)}
+							class="rounded-lg px-2 py-1 text-[11px] font-medium transition {permissionMode === mode
+								? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+								: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 						>
-							<div class="flex flex-1 gap-2 items-center">
-								<div class="shrink-0">
-									{#if filter?.icon}
-										<div class="size-3.5 items-center flex justify-center">
-											<img
-												src={filter.icon}
-												class="size-3.5 {filter.icon.includes('data:image/svg')
-													? 'dark:invert-[80%]'
-													: ''}"
-												style="fill: currentColor;"
-												alt={resolveLocalizedFunction(filter, $localizedFunctions, $i18n.language)}
-											/>
-										</div>
-									{:else}
-										<Sparkles className="size-3.5" strokeWidth="1.75" />
-									{/if}
-								</div>
-
-								<div class=" truncate">
-									{resolveLocalizedFunction(filter, $localizedFunctions, $i18n.language)}
-								</div>
-							</div>
+							{$i18n.t(getToolPermissionLabelKey(mode), { defaultValue: mode })}
 						</button>
-
-						{#if filter?.has_user_valves && ($user?.role === 'admin' || ($user?.permissions?.chat?.valves ?? true))}
-							<div class=" shrink-0">
-								<Tooltip content={$i18n.t('Valves')}>
-									<button
-										aria-label={$i18n.t('Valves')}
-										class="self-center w-fit text-sm text-gray-600 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 transition rounded-full"
-										type="button"
-										on:click={(e) => {
-											e.stopPropagation();
-											e.preventDefault();
-											onShowValves({
-												type: 'function',
-												id: filter.id
-											});
-										}}
-									>
-										<Knobs />
-									</button>
-								</Tooltip>
-							</div>
-						{/if}
-
-						<div class=" shrink-0" inert>
-							<Switch state={selectedFilterIds.includes(filter.id)} />
-						</div>
-					</div>
-				</Tooltip>
-			{/each}
-		{/if}
-
-		{#if showWebSearchButton}
-			<Tooltip content={$i18n.t('Search the internet')} placement="top-start">
-				<button
-					class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-					role="menuitemcheckbox"
-					aria-checked={webSearchEnabled}
-					on:click={() => {
-						webSearchEnabled = !webSearchEnabled;
-						// Left open, this menu would swallow the first click on the confirmation dialog
-						if (webSearchEnabled && $config?.features?.enable_web_search_confirmation) {
-							show = false;
-						}
-						onWebSearchToggle(webSearchEnabled);
-					}}
-				>
-					<div class="flex-1 truncate">
-						<div class="flex flex-1 gap-2 items-center">
-							<div class="shrink-0">
-								<GlobeAlt className="size-3.5" strokeWidth="1.5" />
-							</div>
-
-							<div class=" truncate">{$i18n.t('Web Search')}</div>
-						</div>
-					</div>
-
-					<div class=" shrink-0" inert>
-						<Switch state={webSearchEnabled} />
-					</div>
-				</button>
-			</Tooltip>
-		{/if}
-
-		{#if showImageGenerationButton}
-			<Tooltip content={$i18n.t('Generate an image')} placement="top-start">
-				<button
-					class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-					role="menuitemcheckbox"
-					aria-checked={imageGenerationEnabled}
-					on:click={() => {
-						imageGenerationEnabled = !imageGenerationEnabled;
-					}}
-				>
-					<div class="flex-1 truncate">
-						<div class="flex flex-1 gap-2 items-center">
-							<div class="shrink-0">
-								<Photo className="size-3.5" strokeWidth="1.5" />
-							</div>
-
-							<div class=" truncate">{$i18n.t('Image')}</div>
-						</div>
-					</div>
-
-					<div class=" shrink-0" inert>
-						<Switch state={imageGenerationEnabled} />
-					</div>
-				</button>
-			</Tooltip>
-		{/if}
-
-		{#if showCodeInterpreterButton}
-			<Tooltip content={$i18n.t('Execute code for analysis')} placement="top-start">
-				<button
-					class="flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-					role="menuitemcheckbox"
-					aria-checked={codeInterpreterEnabled}
-					on:click={() => {
-						codeInterpreterEnabled = !codeInterpreterEnabled;
-					}}
-				>
-					<div class="flex-1 truncate">
-						<div class="flex flex-1 gap-2 items-center">
-							<div class="shrink-0">
-								<Terminal className="size-3.5" strokeWidth="1.75" />
-							</div>
-
-							<div class=" truncate">{$i18n.t('Code Interpreter')}</div>
-						</div>
-					</div>
-
-					<div class=" shrink-0" inert>
-						<Switch state={codeInterpreterEnabled} />
-					</div>
-				</button>
-			</Tooltip>
-		{/if}
-	</div>
-{:else if tab === 'tools' && tools}
-	<div class="flex min-h-0 flex-col gap-0.5 overflow-hidden" in:fly={{ x: 20, duration: 150 }}>
-		<button
-			role="menuitem"
-			class="flex w-full shrink-0 justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40"
-			on:click={() => {
-				toolQuery = '';
-				tab = '';
-			}}
-		>
-			<ChevronLeft />
-
-			<div class="flex items-center w-full justify-between">
-				<div>
-					{$i18n.t('Tools')}
-					<span class="ml-0.5 text-gray-500">{toolIds.length}</span>
+					{/each}
 				</div>
 			</div>
-		</button>
 
-		<SearchInput bind:value={toolQuery} placeholder={$i18n.t('Search tools')} />
+			{#if onOpenOrchestratorValves}
+				<button
+					type="button"
+					onclick={() => {
+						show = false;
+						onOpenOrchestratorValves?.();
+					}}
+					class="mb-2 flex w-full items-center justify-between rounded-xl px-2 py-1.5 text-left text-xs text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800"
+				>
+					<span>{$i18n.t('echo.composer.orchestrator_valves', { defaultValue: 'Écho parameters' })}</span>
+					<Icon name="chevron-right" className="size-3.5 text-gray-400" />
+				</button>
+			{/if}
 
-		<div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin">
-			{#if toolIds.length === 0}
-				<div class="text-center text-xs text-gray-500 py-3">{$i18n.t('No tools found')}</div>
-			{:else}
-				<div class="flex flex-col gap-0.5">
-					{#each toolIds as toolId}
-						<div
-							class="relative flex w-full justify-between gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal cursor-pointer rounded-xl hover:bg-gray-50/40 dark:hover:bg-gray-800/40 has-[[role^=menuitem]:focus-visible]:outline-2 has-[[role^=menuitem]:focus-visible]:-outline-offset-2 has-[[role^=menuitem]:focus-visible]:outline-blue-500"
-							role="presentation"
-							on:click={async (e) => {
-								await toggleTool(toolId, e);
-							}}
-						>
-							{#if !(tools?.[toolId]?.authenticated ?? true)}
-								<!-- make it slighly darker and not clickable -->
-								<div class="absolute inset-0 opacity-50 rounded-xl cursor-pointer z-10"></div>
-							{/if}
-							<button
-								type="button"
-								class="flex-1 truncate text-left cursor-pointer focus-visible:outline-none!"
-								role={(tools?.[toolId]?.authenticated ?? true) ? 'menuitemcheckbox' : 'menuitem'}
-								aria-checked={(tools?.[toolId]?.authenticated ?? true)
-									? selectedToolIds.includes(toolId)
-									: undefined}
-							>
-								<div class="flex flex-1 gap-2 items-center">
-									<Tooltip
-										content={resolveLocalizedResource(tools?.[toolId], $i18n.language, 'name')}
-										placement="top"
+			{#if tools.length > 0}
+				<div class="border-t border-gray-200 pt-2 dark:border-gray-800">
+					<div class="px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+						{$i18n.t('echo.composer.tools', { defaultValue: 'Tools' })}
+					</div>
+					<div class="max-h-44 overflow-y-auto">
+						{#each tools as tool (tool.id)}
+							{@const active = selectedToolIds.includes(tool.id)}
+							<div class="flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800">
+								<button
+									type="button"
+									onclick={() => toggleTool(tool.id)}
+									class="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-gray-800 dark:text-gray-200"
+								>
+									<span class="truncate">{tool.name || tool.id}</span>
+									{#if active}
+										<Icon name="check" className="size-3.5 shrink-0 text-emerald-500" />
+									{/if}
+								</button>
+								{#if onOpenValves}
+									<button
+										type="button"
+										aria-label={$i18n.t('echo.valves.title', { defaultValue: 'Valves' })}
+										onclick={() => {
+											show = false;
+											onOpenValves?.(tool.id);
+										}}
+										class="shrink-0 rounded p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-100"
 									>
-										<div class="shrink-0">
-											<Wrench />
-										</div>
-									</Tooltip>
-									<Tooltip
-										content={resolveLocalizedResource(
-											tools?.[toolId],
-											$i18n.language,
-											'description'
-										)}
-										placement="top-start"
-									>
-										<div class=" truncate">
-											{resolveLocalizedResource(tools?.[toolId], $i18n.language, 'name')}
-										</div>
-									</Tooltip>
-								</div>
-							</button>
-
-							{#if tools?.[toolId]?.authenticated === true && toolId.startsWith('server:mcp:')}
-								<div class="shrink-0">
-									<Tooltip content={$i18n.t('Disconnect OAuth')}>
-										<button
-											aria-label={$i18n.t('Disconnect OAuth')}
-											class="self-center w-fit text-sm text-gray-600 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 transition rounded-full"
-											type="button"
-											on:click={async (e) => {
-												e.stopPropagation();
-												e.preventDefault();
-
-												const parts = toolId.split(':');
-												const serverId = parts.at(-1) ?? toolId;
-												const provider = `mcp:${serverId}`;
-
-												try {
-													await deleteOAuthSession(localStorage.token, provider);
-													toast.success($i18n.t('OAuth session disconnected'));
-
-													// Refresh tools to update authenticated state
-													_tools.set(await getTools(localStorage.token));
-													selectedToolIds = selectedToolIds.filter((id) => id !== toolId);
-													await init();
-												} catch (err) {
-													toast.error(err ?? $i18n.t('Failed to disconnect'));
-												}
-											}}
-										>
-											<LinkSlash className="size-3.5" />
-										</button>
-									</Tooltip>
-								</div>
-							{/if}
-
-							{#if tools?.[toolId]?.has_user_valves && ($user?.role === 'admin' || ($user?.permissions?.chat?.valves ?? true))}
-								<div class=" shrink-0">
-									<Tooltip content={$i18n.t('Valves')}>
-										<button
-											aria-label={$i18n.t('Valves')}
-											class="self-center w-fit text-sm text-gray-600 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 transition rounded-full"
-											type="button"
-											on:click={(e) => {
-												e.stopPropagation();
-												e.preventDefault();
-												onShowValves({
-													type: 'tool',
-													id: toolId
-												});
-											}}
-										>
-											<Knobs />
-										</button>
-									</Tooltip>
-								</div>
-							{/if}
-
-							<div class=" shrink-0" inert>
-								<Switch state={selectedToolIds.includes(toolId)} />
+										<Icon name="settings" className="size-3" />
+									</button>
+								{/if}
 							</div>
-						</div>
-					{/each}
+						{/each}
+					</div>
 				</div>
 			{/if}
 		</div>
-	</div>
-{/if}
+	{/if}
+</div>

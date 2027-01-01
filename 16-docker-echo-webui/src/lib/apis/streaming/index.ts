@@ -1,43 +1,26 @@
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import type { ParsedEvent } from 'eventsource-parser';
+import { WEBUI_BASE_URL } from '$lib/constants';
+import { apiRequest, buildAuthHeaders } from '../http';
 
-type TextStreamUpdate = {
+export interface ResponseUsage {
+	prompt_tokens: number;
+	completion_tokens: number;
+	total_tokens: number;
+	[other: string]: unknown;
+}
+
+export interface TextStreamUpdate {
 	done: boolean;
 	value: string;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	sources?: any;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	selectedModelId?: any;
-	error?: any;
+	sources?: unknown;
+	selectedModelId?: unknown;
+	error?: unknown;
 	usage?: ResponseUsage;
-};
-
-type ResponseUsage = {
-	/** Including images and tools if any */
-	prompt_tokens: number;
-	/** The tokens generated */
-	completion_tokens: number;
-	/** Sum of the above two fields */
-	total_tokens: number;
-	/** Any other fields that aren't part of the base OpenAI spec */
-	[other: string]: unknown;
-};
-
-// createOpenAITextStream takes a responseBody with a SSE response,
-// and returns an async generator that emits delta updates with large deltas chunked into random sized chunks
-export async function createOpenAITextStream(
-	responseBody: ReadableStream<Uint8Array>,
-	splitLargeDeltas: boolean
-): Promise<AsyncGenerator<TextStreamUpdate>> {
-	const eventStream = responseBody
-		.pipeThrough(new TextDecoderStream())
-		.pipeThrough(new EventSourceParserStream())
-		.getReader();
-	let iterator = openAIStreamToIterator(eventStream);
-	if (splitLargeDeltas) {
-		iterator = streamLargeDeltasAsRandomChunks(iterator);
-	}
-	return iterator;
 }
 
 async function* openAIStreamToIterator(
@@ -49,94 +32,106 @@ async function* openAIStreamToIterator(
 			yield { done: true, value: '' };
 			break;
 		}
-		if (!value) {
-			continue;
-		}
+		if (!value) continue;
 		const data = value.data;
 		if (data.startsWith('[DONE]')) {
 			yield { done: true, value: '' };
 			break;
 		}
-
 		try {
-			const parsedData = JSON.parse(data);
-			console.log(parsedData);
-
-			if (parsedData.error) {
-				yield { done: true, value: '', error: parsedData.error };
+			const parsed = JSON.parse(data) as Record<string, any>;
+			if (parsed.error) {
+				yield { done: true, value: '', error: parsed.error };
 				break;
 			}
-
-			if (parsedData.sources) {
-				yield { done: false, value: '', sources: parsedData.sources };
+			if (parsed.sources) {
+				yield { done: false, value: '', sources: parsed.sources };
 				continue;
 			}
-
-			if (parsedData.selected_model_id) {
-				yield { done: false, value: '', selectedModelId: parsedData.selected_model_id };
+			if (parsed.selected_model_id) {
+				yield { done: false, value: '', selectedModelId: parsed.selected_model_id };
 				continue;
 			}
-
-			if (parsedData.usage) {
-				yield { done: false, value: '', usage: parsedData.usage };
+			if (parsed.usage) {
+				yield { done: false, value: '', usage: parsed.usage as ResponseUsage };
 				continue;
 			}
-
 			yield {
 				done: false,
-				value: parsedData.choices?.[0]?.delta?.content ?? ''
+				value: String(parsed.choices?.[0]?.delta?.content ?? '')
 			};
-		} catch (e) {
-			console.error('Error extracting delta from SSE event:', e);
+		} catch {
+			// Skip malformed SSE payloads without breaking the stream.
 		}
 	}
 }
 
-// streamLargeDeltasAsRandomChunks will chunk large deltas (length > 5) into random sized chunks between 1-3 characters
-// This is to simulate a more fluid streaming, even though some providers may send large chunks of text at once
-async function* streamLargeDeltasAsRandomChunks(
+async function* splitLargeChunksIterator(
 	iterator: AsyncGenerator<TextStreamUpdate>
 ): AsyncGenerator<TextStreamUpdate> {
-	for await (const textStreamUpdate of iterator) {
-		if (textStreamUpdate.done) {
-			yield textStreamUpdate;
-			return;
-		}
-
-		if (textStreamUpdate.error) {
-			yield textStreamUpdate;
+	for await (const update of iterator) {
+		if (update.done || update.error || update.sources || update.selectedModelId || update.usage) {
+			yield update;
+			if (update.done) return;
 			continue;
 		}
-		if (textStreamUpdate.sources) {
-			yield textStreamUpdate;
+		const text = update.value;
+		if (text.length <= 5) {
+			yield update;
 			continue;
 		}
-		if (textStreamUpdate.selectedModelId) {
-			yield textStreamUpdate;
-			continue;
-		}
-		if (textStreamUpdate.usage) {
-			yield textStreamUpdate;
-			continue;
-		}
-
-		let content = textStreamUpdate.value;
-		if (content.length < 5) {
-			yield { done: false, value: content };
-			continue;
-		}
-		while (content != '') {
-			const chunkSize = Math.min(Math.floor(Math.random() * 3) + 1, content.length);
-			const chunk = content.slice(0, chunkSize);
-			yield { done: false, value: chunk };
-			// Do not sleep if the tab is hidden
-			// Timers are throttled to 1s in hidden tabs
-			if (document?.visibilityState !== 'hidden') {
-				await sleep(5);
-			}
-			content = content.slice(chunkSize);
+		let cursor = 0;
+		while (cursor < text.length) {
+			const size = Math.min(text.length - cursor, 1 + Math.floor(Math.random() * 3));
+			yield { done: false, value: text.slice(cursor, cursor + size) };
+			cursor += size;
 		}
 	}
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function createOpenAITextStream(
+	responseBody: ReadableStream<Uint8Array>,
+	splitLargeChunks = false
+): Promise<AsyncGenerator<TextStreamUpdate>> {
+	const reader = responseBody
+		.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
+		.pipeThrough(new EventSourceParserStream())
+		.getReader();
+	const base = openAIStreamToIterator(reader);
+	return splitLargeChunks ? splitLargeChunksIterator(base) : base;
+}
+
+export async function chatCompletionRequest(
+	token: string,
+	body: Record<string, unknown>,
+	signal?: AbortSignal
+): Promise<Response> {
+	return fetch(`${WEBUI_BASE_URL}/api/chat/completions`, {
+		method: 'POST',
+		credentials: 'include',
+		headers: buildAuthHeaders(token, { Accept: 'text/event-stream' }, true),
+		body: JSON.stringify(body),
+		signal
+	});
+}
+
+export async function chatCompletedRequest(
+	token: string,
+	body: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(`${WEBUI_BASE_URL}/api/chat/completed`, {
+		method: 'POST',
+		token,
+		json: body
+	});
+}
+
+export async function stopChatTasks(
+	token: string,
+	chatId: string
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_BASE_URL}/api/tasks/chat/${encodeURIComponent(chatId)}/stop`,
+		{ method: 'POST', token }
+	);
+}

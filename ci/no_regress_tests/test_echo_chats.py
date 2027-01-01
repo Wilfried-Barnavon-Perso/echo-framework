@@ -32,13 +32,7 @@ from _test_stubs import ensure_open_webui_stubs as _shared_ensure_open_webui_stu
 
 
 def _ensure_open_webui_stubs() -> None:
-    """Fournit des stubs minimaux pour open_webui.* hors conteneur Docker."""
-    try:
-        import open_webui.tools.builtin  # type: ignore  # noqa: F401
-        import open_webui.utils.chat_id  # type: ignore  # noqa: F401
-        return
-    except Exception:
-        pass
+    """No-op compat V7 (stubs open_webui retirés)."""
     _shared_ensure_open_webui_stubs()
 
 

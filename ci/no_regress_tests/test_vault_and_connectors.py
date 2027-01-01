@@ -102,29 +102,30 @@ def _load_vault_router_module():
     async def _default_user():
         return types.SimpleNamespace(id="u_vault_api", email="vault@echo.local", name="Vault User")
 
-    owui_pkg = types.ModuleType("open_webui")
-    utils_pkg = types.ModuleType("open_webui.utils")
-    auth_stub = types.ModuleType("open_webui.utils.auth")
+    es_pkg = types.ModuleType("echo_server")
+    es_pkg.__path__ = []  # type: ignore[attr-defined]
+    auth_stub = types.ModuleType("echo_server.auth")
     auth_stub.get_verified_user = _default_user
 
-    echo_pkg = types.ModuleType("open_webui.echo")
-    bridge_stub = types.ModuleType("open_webui.echo.identity_bridge")
+    echo_pkg = types.ModuleType("echo_server.echo")
+    echo_pkg.__path__ = []  # type: ignore[attr-defined]
+    bridge_stub = types.ModuleType("echo_server.echo.identity_bridge")
     bridge_stub.ensure_user_identity_db = lambda user_id, email="", name="": None
 
-    runtime_stub = types.ModuleType("open_webui.echo.runtime")
+    runtime_stub = types.ModuleType("echo_server.echo.runtime")
     runtime_stub.ensure_echo_sys_path = lambda: None
 
     return _load_module_with_stubs(
         mod_name,
-        BACKEND_DIR / "open_webui" / "echo" / "routers" / "vault.py",
+        BACKEND_DIR / "echo_server" / "echo" / "routers" / "vault.py",
         {
-            "open_webui": owui_pkg,
-            "open_webui.utils": utils_pkg,
-            "open_webui.utils.auth": auth_stub,
-            "open_webui.echo": echo_pkg,
-            "open_webui.echo.identity_bridge": bridge_stub,
-            "open_webui.echo.runtime": runtime_stub,
+            "echo_server": es_pkg,
+            "echo_server.auth": auth_stub,
+            "echo_server.echo": echo_pkg,
+            "echo_server.echo.identity_bridge": bridge_stub,
+            "echo_server.echo.runtime": runtime_stub,
         },
+        include_sqlalchemy_stubs=False,
     )
 
 
@@ -1349,7 +1350,7 @@ class TestVaultRouterContractC3(unittest.IsolatedAsyncioTestCase):
             async def get(self, url, timeout=3.0):
                 return _FakeResp()
 
-        async def _fake_get_global_client():
+        def _fake_get_global_client():
             return _FakeClient()
 
         app = FastAPI()
@@ -1359,7 +1360,7 @@ class TestVaultRouterContractC3(unittest.IsolatedAsyncioTestCase):
         )
 
         with mock.patch.object(
-            self.vault_router, "_get_global_client", side_effect=_fake_get_global_client
+            self.vault_router, "get_internal_http_client", side_effect=_fake_get_global_client
         ):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

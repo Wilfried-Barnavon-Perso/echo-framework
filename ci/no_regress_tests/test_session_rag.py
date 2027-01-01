@@ -578,7 +578,7 @@ class TestSessionRagCopy(unittest.IsolatedAsyncioTestCase):
             REPO_ROOT / "14-owui-libs" / "echo_rag.py",
             REPO_ROOT / "14-owui-libs" / "echo_ingestion.py",
             REPO_ROOT / "14-owui-libs" / "echo_session_clone.py",
-            REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo" / "channels_service.py",
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo" / "channels_service.py",
         )
         for path in targets:
             src = path.read_text(encoding="utf-8")

@@ -21,7 +21,7 @@ CHAT_ACTIONS_PATH = (
     REPO_ROOT
     / "16-docker-echo-webui"
     / "backend"
-    / "open_webui"
+    / "echo_server"
     / "echo"
     / "routers"
     / "chat_actions.py"
@@ -89,10 +89,10 @@ def _load_chat_actions_module():
         "sqlalchemy.ext",
         "sqlalchemy.ext.asyncio",
         "open_webui",
-        "open_webui.echo",
-        "open_webui.echo.chat_windowing",
-        "open_webui.echo.http_utils",
-        "open_webui.echo.runtime",
+        "echo_server.echo",
+        "echo_server.echo.chat_windowing",
+        "echo_server.echo.http_utils",
+        "echo_server.echo.runtime",
         "open_webui.internal",
         "open_webui.internal.db",
         "open_webui.models",
@@ -111,7 +111,7 @@ def _load_chat_actions_module():
             "sqlalchemy",
             "sqlalchemy.ext",
             "open_webui",
-            "open_webui.echo",
+            "echo_server.echo",
             "open_webui.internal",
             "open_webui.models",
         ):
@@ -121,19 +121,19 @@ def _load_chat_actions_module():
         sa_async.AsyncSession = object
         sys.modules["sqlalchemy.ext.asyncio"] = sa_async
 
-        chat_win = types.ModuleType("open_webui.echo.chat_windowing")
+        chat_win = types.ModuleType("echo_server.echo.chat_windowing")
         chat_win.extract_older_window_slice = lambda *a, **kw: {}
-        sys.modules["open_webui.echo.chat_windowing"] = chat_win
+        sys.modules["echo_server.echo.chat_windowing"] = chat_win
 
-        http_utils = types.ModuleType("open_webui.echo.http_utils")
+        http_utils = types.ModuleType("echo_server.echo.http_utils")
         http_utils.get_echo_verified_user = lambda: None
         http_utils.resolve_api_lang = lambda request, user: "fr"
         http_utils.resolve_authorized_chat_owner = mock.AsyncMock()
-        sys.modules["open_webui.echo.http_utils"] = http_utils
+        sys.modules["echo_server.echo.http_utils"] = http_utils
 
-        runtime_mod = types.ModuleType("open_webui.echo.runtime")
+        runtime_mod = types.ModuleType("echo_server.echo.runtime")
         runtime_mod.ensure_echo_sys_path = lambda: None
-        sys.modules["open_webui.echo.runtime"] = runtime_mod
+        sys.modules["echo_server.echo.runtime"] = runtime_mod
 
         db_mod = types.ModuleType("open_webui.internal.db")
         db_mod.get_async_session = lambda: None

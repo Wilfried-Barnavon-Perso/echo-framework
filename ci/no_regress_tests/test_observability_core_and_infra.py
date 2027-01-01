@@ -51,7 +51,7 @@ def tearDownModule() -> None:
     _ISOLATION_GUARD.restore()
 
 
-ENV_PY_PATH = REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "env.py"
+ENV_PY_PATH = REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "env.py"
 
 
 ORCHESTRATOR_PATH = REPO_ROOT / "10-owui-pipes" / "echo_orchestrator.py"
@@ -60,34 +60,27 @@ ORCHESTRATOR_PATH = REPO_ROOT / "10-owui-pipes" / "echo_orchestrator.py"
 SUBAGENT_HUB_PATH = OWUI_LIBS_DIR / "echo_subagent_hub.py"
 
 
-MIDDLEWARE_PATH = (
-    REPO_ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "utils" / "middleware.py"
-)
-
-
-def _extract_auto_otel_snippet() -> str:
-    src = ENV_PY_PATH.read_text(encoding="utf-8")
-    m = re.search(
-        r"(OTEL_EXPORTER_OTLP_ENDPOINT\s*=.*?ENABLE_OTEL_LOGS\s*=[^\n]*)",
-        src,
-        re.DOTALL,
-    )
-    if not m:
-        raise AssertionError("Bloc Auto-OTel introuvable dans env.py")
-    return m.group(1)
+MIDDLEWARE_PATH = OWUI_LIBS_DIR / "echo_turn_engine.py"
 
 
 def _eval_auto_otel(env_map: dict[str, str]) -> dict[str, object]:
-    snippet = _extract_auto_otel_snippet()
+    """Charge echo_server/env.py avec un environnement contrôlé pour vérifier ENABLE_OTEL."""
+    import importlib.util
 
-    class _FakeOS:
-        @staticmethod
-        def getenv(key: str, default: str | None = None) -> str | None:
-            return env_map.get(key, default)
-
-    ns: dict[str, object] = {"os": _FakeOS}
-    exec(compile(snippet, str(ENV_PY_PATH), "exec"), ns)
-    return ns
+    backend_dir = str(REPO_ROOT / "16-docker-echo-webui" / "backend")
+    sys_path_patched = [backend_dir, *sys.path] if backend_dir not in sys.path else list(sys.path)
+    with (
+        mock.patch.dict(os.environ, env_map, clear=True),
+        mock.patch.object(sys, "path", sys_path_patched),
+    ):
+        spec = importlib.util.spec_from_file_location("_echo_env_otel_test", str(ENV_PY_PATH))
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return {
+            "OTEL_EXPORTER_OTLP_ENDPOINT": mod.OTEL_EXPORTER_OTLP_ENDPOINT,
+            "ENABLE_OTEL": mod.ENABLE_OTEL,
+        }
 
 
 class TestEnvAutoOtel(unittest.TestCase):
@@ -95,30 +88,20 @@ class TestEnvAutoOtel(unittest.TestCase):
         ns = _eval_auto_otel({})
         self.assertEqual(ns["OTEL_EXPORTER_OTLP_ENDPOINT"], "")
         self.assertFalse(ns["ENABLE_OTEL"])
-        self.assertFalse(ns["ENABLE_OTEL_TRACES"])
-        self.assertFalse(ns["ENABLE_OTEL_METRICS"])
-        self.assertFalse(ns["ENABLE_OTEL_LOGS"])
 
     def test_empty_disables_all(self) -> None:
         ns = _eval_auto_otel({"OTEL_EXPORTER_OTLP_ENDPOINT": ""})
         self.assertFalse(ns["ENABLE_OTEL"])
-        self.assertFalse(ns["ENABLE_OTEL_TRACES"])
-        self.assertFalse(ns["ENABLE_OTEL_METRICS"])
 
     def test_whitespace_disables_all(self) -> None:
         ns = _eval_auto_otel({"OTEL_EXPORTER_OTLP_ENDPOINT": "   "})
         self.assertEqual(ns["OTEL_EXPORTER_OTLP_ENDPOINT"], "")
         self.assertFalse(ns["ENABLE_OTEL"])
-        self.assertFalse(ns["ENABLE_OTEL_TRACES"])
-        self.assertFalse(ns["ENABLE_OTEL_METRICS"])
 
-    def test_endpoint_enables_traces_and_metrics_only(self) -> None:
+    def test_endpoint_enables_otel(self) -> None:
         ns = _eval_auto_otel({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4317"})
         self.assertEqual(ns["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://otel:4317")
         self.assertTrue(ns["ENABLE_OTEL"])
-        self.assertTrue(ns["ENABLE_OTEL_TRACES"])
-        self.assertTrue(ns["ENABLE_OTEL_METRICS"])
-        self.assertFalse(ns["ENABLE_OTEL_LOGS"])
 
     def test_explicit_false_overrides_auto_otel(self) -> None:
         ns = _eval_auto_otel(
@@ -128,8 +111,6 @@ class TestEnvAutoOtel(unittest.TestCase):
             }
         )
         self.assertFalse(ns["ENABLE_OTEL"])
-        self.assertTrue(ns["ENABLE_OTEL_TRACES"])
-        self.assertTrue(ns["ENABLE_OTEL_METRICS"])
 
 
 class TestEchoToolObservability(unittest.TestCase):
@@ -299,10 +280,10 @@ class TestSubagentHubObservability(unittest.TestCase):
 class TestMiddlewareResponseStartedAt(unittest.TestCase):
     def test_all_response_ended_at_meta_include_started_at(self) -> None:
         src = MIDDLEWARE_PATH.read_text(encoding="utf-8")
-        matches = re.findall(r"'meta'\s*:\s*\{[^}]*'response_ended_at'[^}]*\}", src)
-        self.assertEqual(len(matches), 3, f"3 blocs meta attendus, trouvé: {matches}")
+        matches = re.findall(r'"meta"\s*:\s*\{[^}]*"response_ended_at"[^}]*\}', src)
+        self.assertEqual(len(matches), 4, f"4 blocs meta attendus, trouvé: {matches}")
         for block in matches:
-            self.assertIn("'response_started_at': response_started_at", block)
+            self.assertIn('"response_started_at": started_at', block)
 
 
 _LIBS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "14-owui-libs"))

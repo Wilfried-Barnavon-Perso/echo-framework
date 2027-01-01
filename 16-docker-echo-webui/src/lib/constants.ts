@@ -1,33 +1,40 @@
-// import { version } from '../../package.json';
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
 
-// LICENSE covers this Open WebUI branding surface, including name, logo,
-// visual, textual, symbolic identifiers, metadata, and surrounding UI.
-// Do not alter, remove, obscure, or replace it except as LICENSE permits:
-// https://docs.openwebui.com/license.
 export const APP_NAME = 'ECHO-UI';
 
 export const WEBUI_HOSTNAME = '';
 export const WEBUI_BASE_URL = '';
 export const WEBUI_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1`;
-
-export const OLLAMA_API_BASE_URL = `${WEBUI_BASE_URL}/ollama`;
-export const OPENAI_API_BASE_URL = `${WEBUI_BASE_URL}/openai`;
 export const AUDIO_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/audio`;
-export const IMAGES_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/images`;
-export const RETRIEVAL_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/retrieval`;
+export const ECHO_API_BASE_URL = `${WEBUI_BASE_URL}/echo/v1`;
 
-export const COMMUNITY_ORIGINS = [
-	'https://openwebui.com',
-	'https://www.openwebui.com',
-	'http://localhost:9999'
-];
-
-// The version changes, but the promise must not. Let what
-// was built here keep its word across every release.
 export const WEBUI_VERSION = APP_VERSION;
 export const WEBUI_BUILD_HASH = APP_BUILD_HASH;
 export const WEBUI_BUILD_CHANNEL = APP_BUILD_CHANNEL;
-export const REQUIRED_OLLAMA_VERSION = '0.1.16';
+
+export const ECHO_IFRAME_SANDBOX =
+	'allow-scripts allow-downloads allow-forms allow-modals allow-popups';
+
+export const SOVEREIGN_THEMES = ['system', 'light', 'dark', 'oled-dark'] as const;
+
+export const SHELL_LIMITS = {
+	keepAliveMs: 120_000,
+	splashMinMs: 1_500,
+	versionPollMs: 60_000,
+	inboxPageSize: 20,
+	pastedTextCharLimit: 1_000
+} as const;
+
+export const CHAT_LIMITS = {
+	windowMaxMessages: 80,
+	eagerDetailsTail: 8,
+	pageStep: 8,
+	resultPreviewChars: 10_000,
+	lazyDetailsBatchMax: 50,
+	taskMaxIndentDepth: 4
+} as const;
 
 export const SUPPORTED_FILE_TYPE = [
 	'application/epub+zip',
@@ -49,69 +56,16 @@ export const SUPPORTED_FILE_TYPE = [
 	'audio/wav',
 	'audio/ogg',
 	'audio/x-m4a'
-];
+] as const;
 
 export const SUPPORTED_FILE_EXTENSIONS = [
-	'md',
-	'rst',
-	'go',
-	'py',
-	'java',
-	'sh',
-	'bat',
-	'ps1',
-	'cmd',
-	'js',
-	'ts',
-	'css',
-	'cpp',
-	'hpp',
-	'h',
-	'c',
-	'cs',
-	'htm',
-	'html',
-	'sql',
-	'log',
-	'ini',
-	'pl',
-	'pm',
-	'r',
-	'dart',
-	'dockerfile',
-	'env',
-	'php',
-	'hs',
-	'hsc',
-	'lua',
-	'nginxconf',
-	'conf',
-	'm',
-	'mm',
-	'plsql',
-	'perl',
-	'rb',
-	'rs',
-	'db2',
-	'scala',
-	'bash',
-	'swift',
-	'vue',
-	'svelte',
-	'doc',
-	'docx',
-	'odt',
-	'pdf',
-	'csv',
-	'txt',
-	'xls',
-	'xlsx',
-	'ods',
-	'pptx',
-	'ppt',
-	'odp',
-	'msg'
-];
+	'md', 'rst', 'go', 'py', 'java', 'sh', 'bat', 'ps1', 'cmd', 'js', 'ts', 'css',
+	'cpp', 'hpp', 'h', 'c', 'cs', 'htm', 'html', 'sql', 'log', 'ini', 'pl', 'pm',
+	'r', 'dart', 'dockerfile', 'env', 'php', 'hs', 'hsc', 'lua', 'nginxconf', 'conf',
+	'm', 'mm', 'plsql', 'perl', 'rb', 'rs', 'db2', 'scala', 'bash', 'swift', 'vue',
+	'svelte', 'doc', 'docx', 'odt', 'pdf', 'csv', 'txt', 'xls', 'xlsx', 'ods',
+	'pptx', 'ppt', 'odp', 'msg'
+] as const;
 
 export const DEFAULT_CAPABILITIES = {
 	file_context: undefined as boolean | undefined,
@@ -123,17 +77,7 @@ export const DEFAULT_CAPABILITIES = {
 	terminal: true,
 	citations: true,
 	status_updates: true,
-	usage: undefined,
+	usage: undefined as boolean | undefined,
 	memory: true,
 	builtin_tools: true
-};
-
-export const PASTED_TEXT_CHARACTER_LIMIT = 1000;
-
-// Source: https://kit.svelte.dev/docs/modules#$env-static-public
-// This feature, akin to $env/static/private, exclusively incorporates environment variables
-// that are prefixed with config.kit.env.publicPrefix (usually set to PUBLIC_).
-// Consequently, these variables can be securely exposed to client-side code.
-
-export const ECHO_IFRAME_SANDBOX =
-	'allow-scripts allow-downloads allow-forms allow-modals allow-popups';
+} as const;

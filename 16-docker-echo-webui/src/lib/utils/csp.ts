@@ -1,11 +1,9 @@
-/**
- * Prepend a Content-Security-Policy <meta> tag to HTML.
- * First CSP meta tag wins per spec, so any existing CSP
- * in the HTML is effectively overridden.
- */
+// Copyright (c) 2025-2026 Wilfried BARNAVON
+// SPDX-License-Identifier: Apache-2.0
+// version: 7.0.0.1
+
 export function injectCsp(html: string, csp: string): string {
 	if (!csp) return html;
 	const escaped = csp.replace(/"/g, '&quot;');
-	const tag = `<meta http-equiv="Content-Security-Policy" content="${escaped}">`;
-	return tag + html;
+	return `<meta http-equiv="Content-Security-Policy" content="${escaped}">${html}`;
 }

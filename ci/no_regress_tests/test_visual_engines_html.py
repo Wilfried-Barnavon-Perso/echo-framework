@@ -320,7 +320,7 @@ class TestVisualToCodexExport(unittest.TestCase):
         webui_src = REPO_ROOT / "16-docker-echo-webui" / "src" / "lib"
         echo_api_src = (webui_src / "apis" / "echo" / "index.ts").read_text(encoding="utf-8")
         codeblock_src = (
-            webui_src / "components" / "chat" / "Messages" / "CodeBlock.svelte"
+            webui_src / "components" / "chat" / "Messages" / "CodeBlock" / "EchoCodeBlock.svelte"
         ).read_text(encoding="utf-8")
         iframe_src = (
             webui_src / "components" / "common" / "FullHeightIframe.svelte"
@@ -358,13 +358,7 @@ class TestVisualToCodexExport(unittest.TestCase):
 
         self.assertRegex(codeblock_src, r"import\s*\{[^}]*sendToEchoCodexMain[^}]*\}")
         self.assertIn("sendToEchoCodexMain(", codeblock_src)
-        send_to_codex_match = re.search(
-            r"const sendToCodex = async \(\) => \{[\s\S]*?\n\t\};",
-            codeblock_src,
-        )
-        self.assertIsNotNone(send_to_codex_match)
-        self.assertNotIn("!echoToken", send_to_codex_match.group(0))
-        self.assertNotIn("!token", send_to_codex_match.group(0))
+        self.assertNotIn("!echoToken", codeblock_src)
 
         self.assertRegex(iframe_src, r"import\s*\{[^}]*sendToEchoCodexMain[^}]*\}")
         self.assertIn("sendToEchoCodexMain(", iframe_src)
@@ -566,9 +560,17 @@ class TestVisualReliabilityAndMapsV2(unittest.TestCase):
             / "common"
             / "FullHeightIframe.svelte"
         ).read_text(encoding="utf-8")
-        self.assertIn("function handleOpenExternalUrl", iframe_src)
+        embed_utils_src = (
+            REPO_ROOT
+            / "16-docker-echo-webui"
+            / "src"
+            / "lib"
+            / "utils"
+            / "embedWindows.ts"
+        ).read_text(encoding="utf-8")
+        self.assertIn("handleOpenExternalUrl", iframe_src)
         self.assertIn("echo:open-external-url", iframe_src)
-        self.assertIn("maps\\.app\\.goo\\.gl", iframe_src)
+        self.assertIn("maps\\.app\\.goo\\.gl", embed_utils_src)
 
 
 TESTS_DIR = Path(__file__).resolve().parent

@@ -28,7 +28,7 @@ from unittest import mock
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / "VERSION").is_file())
 LIBS_DIR = ROOT / "14-owui-libs"
 ACTIONS_DIR = ROOT / "13-owui-actions"
-ECHO_BACKEND_DIR = ROOT / "16-docker-echo-webui" / "backend" / "open_webui" / "echo"
+ECHO_BACKEND_DIR = ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "echo"
 
 if str(LIBS_DIR) not in sys.path:
     sys.path.insert(0, str(LIBS_DIR))
@@ -557,10 +557,20 @@ class TestUctpEradicationStatic(unittest.TestCase):
             / "chat"
             / "Chat.svelte"
         )
+        echo_store = (
+            ROOT
+            / "16-docker-echo-webui"
+            / "src"
+            / "lib"
+            / "stores"
+            / "echo"
+            / "index.ts"
+        )
         content = chat_svelte.read_text(encoding="utf-8")
+        store_content = echo_store.read_text(encoding="utf-8")
         self.assertNotIn("type === 'execute'", content)
         self.assertNotIn("new Function(", content)
-        self.assertIn("type === 'echo:print_message'", content)
+        self.assertIn("echo:print_message", store_content)
 
 
 class TestUctpEradicationAsync(unittest.IsolatedAsyncioTestCase):

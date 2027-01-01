@@ -1,255 +1,158 @@
-<script context="module" lang="ts">
-	// contentWindows of embeds rendered here; Chat.svelte trusts prompt messages from these
-	const embedWindows = new Set<Window>();
-
-	export const isEmbedWindow = (source: unknown): boolean => embedWindows.has(source as Window);
-</script>
-
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { chatId, config } from '$lib/stores';
-	import { getEchoToken, sendToEchoCodexMain } from '$lib/apis/echo';
+	import i18n from '$lib/i18n';
+	import { chatId as activeChatIdStore } from '$lib/stores';
 	import { requestEchoTabOpen } from '$lib/stores/echo';
+	import { ECHO_IFRAME_SANDBOX } from '$lib/constants';
+	import { getEchoToken, sendToEchoCodexMain } from '$lib/apis/echo';
+	import {
+		fetchEchoEmbedAsset,
+		fetchEchoEmbedHtml,
+		isValidEmbedAsset,
+		isValidEmbedId
+	} from '$lib/apis/embeds';
 	import { injectCsp } from '$lib/utils/csp';
+	import {
+		isAllowedExternalMapUrl,
+		registerEmbedWindow,
+		unregisterEmbedWindow
+	} from '$lib/utils/embedWindows';
 
-	const i18n = getContext('i18n') as any;
+	let {
+		src = null,
+		title = 'ECHO Embed',
+		chatId = '',
+		payload = null,
+		csp = '',
+		initialHeight = 320,
+		className = 'w-full rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950'
+	}: {
+		src?: string | null;
+		title?: string;
+		chatId?: string;
+		payload?: unknown;
+		csp?: string;
+		initialHeight?: number;
+		className?: string;
+	} = $props();
 
-	// Props
-	export let src: string | null = null; // URL or raw HTML (auto-detected)
-	export let title = 'Embedded Content';
-	export let initialHeight: number | null = null; // initial height in px, null = auto
+	const ALPINE_DIRECTIVES = [
+		'x-data',
+		'x-init',
+		'x-show',
+		'x-bind',
+		'x-on:',
+		'x-model',
+		'x-text',
+		'x-html',
+		'x-for',
+		'x-if',
+		'@click'
+	];
+	const CHARTJS_DIRECTIVES = ['new Chart(', 'Chart.'];
+	const ALLOWED_CODEX_EXT_RE = /\.(png|svg|html|json|md|txt)$/i;
+	const DEFAULT_SANDBOX_CSP =
+		"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline' blob: https: data:; img-src data: blob: https:; font-src data: https:; connect-src blob: data:;";
 
-	export let iframeClassName = 'w-full rounded-2xl';
-
-	export let args = null;
-
-	export let allowScripts = true;
-	export let allowForms = true;
-
-	export let allowModals = true;
-	export let allowPopups = false;
-	export let allowDownloads = true;
-
-	export let referrerPolicy: HTMLIFrameElement['referrerPolicy'] =
-		'strict-origin-when-cross-origin';
-	export let allowFullscreen = true;
-
-	export let payload = null; // payload to send into the iframe on request
-
-	let iframe: HTMLIFrameElement | null = null;
-	let iframeSrc: string | null = null;
-	let iframeDoc: string | null = null;
-	let registeredWindow: Window | null = null;
-	let activeEmbedChatId: string | null = null;
+	let iframeEl: HTMLIFrameElement | null = $state(null);
+	let renderedSrcdoc = $state('');
+	let resolvedSrcUrl = $state<string | undefined>(undefined);
+	let activeEmbedChatId = $state('');
+	let loadError = $state('');
+	let savingToCodex = $state(false);
+	let registeredWin: Window | null = null;
+	let blobUrls: string[] = [];
 	let loadSeq = 0;
-	let savingToCodex = false;
 
-	const resolveEchoAssetsOrigin = (doc: string): string => {
+	function revokeBlobUrls(): void {
+		for (const url of blobUrls) {
+			try {
+				URL.revokeObjectURL(url);
+			} catch {
+				// Ignorer les URLs déjà libérées
+			}
+		}
+		blobUrls = [];
+	}
+
+	function rewriteAssetOrigin(doc: string): string {
 		if (!doc || !doc.includes('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/')) return doc;
 		const origin = typeof window !== 'undefined' ? window.location.origin : '';
 		return origin
 			? doc.replaceAll('__ECHO_ASSETS_ORIGIN__/echo/v1/assets/', `${origin}/echo/v1/assets/`)
 			: doc;
-	};
-
-	// Derived: build sandbox attribute from flags
-	$: sandbox =
-		[
-			allowScripts && 'allow-scripts',
-			allowForms && 'allow-forms',
-			allowModals && 'allow-modals',
-			allowPopups && 'allow-popups',
-			allowDownloads && 'allow-downloads'
-		]
-			.filter(Boolean)
-			.join(' ') || undefined;
-
-	// Detect URL vs raw HTML and prep src/srcdoc
-	$: isUrl = typeof src === 'string' && /^((https?:)?\/\/|\/[^/])/i.test(src);
-	$: if (src) {
-		setIframeSrc();
 	}
 
-	const setIframeSrc = async () => {
-		const seq = ++loadSeq;
-		await tick();
-		if (seq !== loadSeq) return;
+	function makeScriptBlobTag(code: string, defer = false): string {
+		const blob = new Blob([code], { type: 'text/javascript' });
+		const url = URL.createObjectURL(blob);
+		blobUrls.push(url);
+		return `<script src="${url}"${defer ? ' defer' : ''}><\/script>`;
+	}
 
-		if (typeof src === 'string' && src.startsWith('echo-embed://')) {
-			const rawRest = src.slice('echo-embed://'.length);
-			const qIdx = rawRest.indexOf('?');
-			const embedId = (qIdx >= 0 ? rawRest.slice(0, qIdx) : rawRest).replace(/\/+$/, '');
-			const queryChatId =
-				qIdx >= 0 ? new URLSearchParams(rawRest.slice(qIdx + 1)).get('chat_id') || '' : '';
-			const effectiveChatId = $chatId || queryChatId;
-			activeEmbedChatId = effectiveChatId || null;
-
-			if (!effectiveChatId || !/^[a-f0-9]{16,64}$/i.test(embedId)) {
-				iframeDoc = null;
-				iframeSrc = null;
-				return;
-			}
-
-			try {
-				const token = getEchoToken();
-				const resp = await fetch(
-					`/echo/v1/embeds/${encodeURIComponent(effectiveChatId)}/${encodeURIComponent(embedId)}`,
-					{
-						headers: token ? { Authorization: `Bearer ${token}` } : {},
-						credentials: 'include'
-					}
-				);
-				if (seq !== loadSeq) return;
-				if (!resp.ok) {
-					iframeDoc = null;
-					iframeSrc = null;
-					return;
-				}
-				const htmlText = await resp.text();
-				if (seq !== loadSeq) return;
-				iframeDoc = await processHtmlForDeps(htmlText);
-				if (seq !== loadSeq) return;
-				iframeSrc = null;
-			} catch (err) {
-				console.error('Failed to load echo-embed document:', err);
-				if (seq === loadSeq) {
-					iframeDoc = null;
-					iframeSrc = null;
-				}
-			}
-			return;
-		}
-
-		activeEmbedChatId = null;
-		if (isUrl) {
-			iframeSrc = src as string;
-			iframeDoc = null;
-		} else {
-			iframeDoc = await processHtmlForDeps(src as string);
-			if (seq !== loadSeq) return;
-			iframeSrc = null;
-		}
-	};
-
-	// Alpine directives detection
-	const alpineDirectives = [
-		'x-data',
-		'x-init',
-		'x-show',
-		'x-bind',
-		'x-on',
-		'x-text',
-		'x-html',
-		'x-model',
-		'x-modelable',
-		'x-ref',
-		'x-for',
-		'x-if',
-		'x-effect',
-		'x-transition',
-		'x-cloak',
-		'x-ignore',
-		'x-teleport',
-		'x-id'
-	];
-
-	async function processHtmlForDeps(html: string): Promise<string> {
-		return html;
-
+	async function injectEmbeddedLibraries(html: string): Promise<string> {
 		const scriptTags: string[] = [];
 
-		// Alpine.js detection & injection
-		const hasAlpineDirectives = alpineDirectives.some((dir) => html.includes(dir));
-		if (hasAlpineDirectives) {
+		if (ALPINE_DIRECTIVES.some((dir) => html.includes(dir))) {
 			try {
 				const { default: alpineCode } = await import('alpinejs/dist/cdn.min.js?raw');
-				const alpineBlob = new Blob([alpineCode], { type: 'text/javascript' });
-				const alpineUrl = URL.createObjectURL(alpineBlob);
-				const alpineTag = `<script src="${alpineUrl}" defer><\/script>`;
-				scriptTags.push(alpineTag);
-			} catch (error) {
-				console.error('Error processing Alpine for iframe:', error);
+				scriptTags.push(makeScriptBlobTag(alpineCode, true));
+			} catch {
+				// Librairie optionnelle : ne bloque pas le rendu
 			}
 		}
 
-		// Chart.js detection & injection
-		const chartJsDirectives = ['new Chart(', 'Chart.'];
-		const hasChartJsDirectives = chartJsDirectives.some((dir) => html.includes(dir));
-		if (hasChartJsDirectives) {
+		if (CHARTJS_DIRECTIVES.some((dir) => html.includes(dir))) {
 			try {
-				// import chartUrl from 'chart.js/auto?url';
-				const { default: Chart } = await import('chart.js/auto');
-				(window as any).Chart = Chart;
-
-				const chartTag = `<script>
-window.Chart = parent.Chart; // Chart previously assigned on parent
-<\/script>`;
-				scriptTags.push(chartTag);
-			} catch (error) {
-				console.error('Error processing Chart.js for iframe:', error);
+				const { default: chartCode } = await import('chart.js/dist/chart.umd.min.js?raw');
+				scriptTags.push(makeScriptBlobTag(chartCode, false));
+			} catch {
+				// Librairie optionnelle : ne bloque pas le rendu
 			}
 		}
 
-		// If nothing to inject, return original HTML
 		if (scriptTags.length === 0) return html;
-
-		const tags = scriptTags.join('\n');
-
-		// Prefer injecting into <head>, then before </body>, otherwise prepend
-		if (html.includes('</head>')) {
-			return html.replace('</head>', `${tags}\n</head>`);
+		const bundle = scriptTags.join('\n');
+		if (/<\/head>/i.test(html)) {
+			return html.replace(/<\/head>/i, `${bundle}\n</head>`);
 		}
-		if (html.includes('</body>')) {
-			return html.replace('</body>', `${tags}\n</body>`);
-		}
-		return `${tags}\n${html}`;
+		return `${bundle}\n${html}`;
 	}
 
-	// Try to measure same-origin content safely
-	function resizeSameOrigin() {
-		if (!iframe) return;
-		try {
-			const doc = iframe.contentDocument || iframe.contentWindow?.document;
-			console.log('iframe doc:', doc);
-			if (!doc) return;
-			const h = Math.max(doc.documentElement?.scrollHeight ?? 0, doc.body?.scrollHeight ?? 0);
-			if (h > 0) iframe.style.height = h + 20 + 'px';
-		} catch {
-			// Cross-origin → rely on postMessage from inside the iframe
-		}
+	function buildAutoResizeScript(): string {
+		return `<script>(function(){function s(){var h=Math.max(document.documentElement.scrollHeight||0,document.body?document.body.scrollHeight:0);parent.postMessage({type:'iframe:height',height:h},'*');}window.addEventListener('load',s);if(typeof ResizeObserver!=='undefined'){new ResizeObserver(s).observe(document.documentElement);}setTimeout(s,120);})();<\/script>`;
 	}
 
-	async function handleFetchAsset(data: { asset?: unknown; reqId?: unknown }) {
+	async function prepareHtmlDocument(rawHtml: string): Promise<string> {
+		const rewritten = rewriteAssetOrigin(rawHtml);
+		const withLibs = await injectEmbeddedLibraries(rewritten);
+		const withResize = /<\/body>/i.test(withLibs)
+			? withLibs.replace(/<\/body>/i, `${buildAutoResizeScript()}</body>`)
+			: `${withLibs}${buildAutoResizeScript()}`;
+		return injectCsp(withResize, csp || DEFAULT_SANDBOX_CSP);
+	}
+
+	async function handleFetchAsset(data: { reqId?: unknown; asset?: unknown; chatId?: unknown }) {
 		const reqId = data?.reqId ?? null;
-		const asset = data?.asset;
-		const cid = activeEmbedChatId || $chatId || '';
-		if (
-			typeof asset !== 'string' ||
-			!/^[a-f0-9]{16,64}\.[a-z0-9]{2,5}$/i.test(asset) ||
-			!cid
-		) {
-			iframe?.contentWindow?.postMessage({ type: 'echo:asset-error', reqId }, '*');
+		const asset = typeof data?.asset === 'string' ? data.asset.trim() : '';
+		const cid =
+			(typeof data?.chatId === 'string' && data.chatId.trim()) ||
+			activeEmbedChatId ||
+			chatId ||
+			$activeChatIdStore ||
+			'';
+
+		if (!isValidEmbedAsset(asset) || !cid) {
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:asset-error', reqId }, '*');
 			return;
 		}
-
 		try {
-			const token = getEchoToken();
-			const resp = await fetch(
-				`/echo/v1/embeds/${encodeURIComponent(cid)}/assets/${encodeURIComponent(asset)}`,
-				{
-					headers: token ? { Authorization: `Bearer ${token}` } : {},
-					credentials: 'include'
-				}
-			);
-			if (!resp.ok) {
-				iframe?.contentWindow?.postMessage({ type: 'echo:asset-error', reqId }, '*');
-				return;
-			}
-			const blob = await resp.blob();
-			iframe?.contentWindow?.postMessage({ type: 'echo:asset-blob', reqId, blob }, '*');
+			const blob = await fetchEchoEmbedAsset(getEchoToken(), cid, asset);
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:asset-blob', reqId, blob }, '*');
 		} catch {
-			iframe?.contentWindow?.postMessage({ type: 'echo:asset-error', reqId }, '*');
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:asset-error', reqId }, '*');
 		}
 	}
 
@@ -264,23 +167,23 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		const reqId = data?.reqId ?? null;
 		if (typeof data?.error === 'string' && data.error.trim()) {
 			toast.error(data.error.trim());
-			iframe?.contentWindow?.postMessage(
+			iframeEl?.contentWindow?.postMessage(
 				{ type: 'echo:codex-error', reqId, reason: 'render_error' },
 				'*'
 			);
 			return;
 		}
 		if (savingToCodex) {
-			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId, reason: 'busy' }, '*');
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId, reason: 'busy' }, '*');
 			return;
 		}
-		const cid = activeEmbedChatId || $chatId || '';
+		const cid = activeEmbedChatId || chatId || $activeChatIdStore || '';
 		const rawName = typeof data?.filename === 'string' ? data.filename.trim() : '';
 		const cleanName = rawName
 			.replace(/^.*[\\/]/, '')
 			.replace(/[^A-Za-z0-9._-]/g, '_')
 			.slice(0, 120);
-		const baseName = /\.(png|svg|html|json|md|txt)$/i.test(cleanName) ? cleanName : 'schema.png';
+		const baseName = ALLOWED_CODEX_EXT_RE.test(cleanName) ? cleanName : 'schema.png';
 
 		savingToCodex = true;
 		try {
@@ -291,20 +194,14 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 				blob: data?.blob instanceof Blob ? data.blob : undefined,
 				mimeType: typeof data?.mimeType === 'string' ? data.mimeType : undefined
 			});
-			requestEchoTabOpen(cid, 'echo-codex', {
-				workspace: 'main',
-				file: savedPath
-			});
-			toast.success($i18n?.t('echo.codeblock.sent_to_codex') ?? 'Envoyé au Codex');
-			iframe?.contentWindow?.postMessage(
-				{ type: 'echo:codex-saved', reqId, path: savedPath },
-				'*'
-			);
-		} catch (err: any) {
-			toast.error(
-				err?.message || $i18n?.t('echo.codeblock.send_to_codex_error') || 'Codex upload failed'
-			);
-			iframe?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId }, '*');
+			requestEchoTabOpen(cid, 'echo-codex', { workspace: 'main', file: savedPath });
+			toast.success($i18n.t('echo.codeblock.sent_to_codex'));
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:codex-saved', reqId, path: savedPath }, '*');
+		} catch (err) {
+			const msg =
+				err instanceof Error ? err.message : $i18n.t('echo.codeblock.send_to_codex_error');
+			toast.error(msg);
+			iframeEl?.contentWindow?.postMessage({ type: 'echo:codex-error', reqId }, '*');
 		} finally {
 			savingToCodex = false;
 		}
@@ -312,115 +209,142 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 
 	function handleOpenExternalUrl(data: { url?: unknown }) {
 		const rawUrl = typeof data?.url === 'string' ? data.url.trim() : '';
-		if (
-			!rawUrl ||
-			!/^https:\/\/(?:(?:www\.|maps\.)?google\.[a-z.]{2,6}\/maps|maps\.app\.goo\.gl\/)/i.test(rawUrl)
-		) {
-			return;
+		if (!isAllowedExternalMapUrl(rawUrl)) return;
+		if (typeof window !== 'undefined') {
+			window.open(rawUrl, '_blank', 'noopener,noreferrer');
 		}
-		window.open(rawUrl, '_blank', 'noopener,noreferrer');
 	}
 
-	function onMessage(e: MessageEvent) {
-		if (!iframe || e.source !== iframe.contentWindow) return;
+	function handleMessage(e: MessageEvent) {
+		if (!iframeEl || e.source !== iframeEl.contentWindow) return;
+		const data = (e.data ?? {}) as Record<string, unknown>;
 
-		const data = e.data || {};
-		if (data?.type === 'iframe:height' && typeof data.height === 'number') {
-			iframe.style.height = Math.max(0, data.height) + 'px';
-		}
-
-		// Pong message for testing connectivity
-		if (data?.type === 'pong') {
-			console.log('Received pong from iframe:', data);
-
-			// Optional: reply back
-			iframe.contentWindow?.postMessage({ type: 'pong:ack' }, '*');
-		}
-
-		// Send payload data if requested
-		if (data?.type === 'payload') {
-			iframe.contentWindow?.postMessage(
-				{ type: 'payload', requestId: data?.requestId ?? null, payload: payload },
+		if (data.type === 'iframe:height' && typeof data.height === 'number' && Number.isFinite(data.height)) {
+			iframeEl.style.height = `${Math.max(40, Math.min(data.height, 8000))}px`;
+		} else if (data.type === 'pong') {
+			iframeEl.contentWindow?.postMessage({ type: 'pong:ack' }, '*');
+		} else if (data.type === 'payload') {
+			iframeEl.contentWindow?.postMessage(
+				{ type: 'payload', requestId: data.requestId ?? null, payload },
 				'*'
 			);
-		}
-
-		// Fetch session-scoped binary embed asset and relay as Blob
-		if (data?.type === 'echo:fetch-asset') {
+		} else if (data.type === 'echo:fetch-asset') {
 			void handleFetchAsset(data);
-		}
-
-		// Save visual export (PNG/file Blob) into Codex main workspace
-		if (data?.type === 'echo:save-to-codex') {
+		} else if (data.type === 'echo:save-to-codex') {
 			void handleSaveToCodex(data);
-		}
-
-		// Open allowlisted external Google Maps URL in a real non-sandboxed tab
-		if (data?.type === 'echo:open-external-url') {
+		} else if (data.type === 'echo:open-external-url') {
 			handleOpenExternalUrl(data);
 		}
 	}
 
-	// When the iframe loads, try same-origin resize (cross-origin will noop)
-	const onLoad = async () => {
-		requestAnimationFrame(resizeSameOrigin);
+	$effect(() => {
+		const currentSrc = src;
+		const fallbackChatId = chatId || $activeChatIdStore || '';
+		const seq = ++loadSeq;
+		loadError = '';
 
-		if (iframe?.contentWindow && iframe.contentWindow !== registeredWindow) {
-			if (registeredWindow) {
-				embedWindows.delete(registeredWindow);
-			}
-			registeredWindow = iframe.contentWindow;
-			embedWindows.add(registeredWindow);
+		if (!currentSrc) {
+			revokeBlobUrls();
+			renderedSrcdoc = '';
+			resolvedSrcUrl = undefined;
+			activeEmbedChatId = fallbackChatId;
+			return;
 		}
 
-		// if arguments are provided, inject them into the iframe window
-		if (args && iframe?.contentWindow) {
-			try {
-				(iframe.contentWindow as any).args = args;
-			} catch {
-				// Cross-origin → args cannot be injected
-			}
-		}
-	};
+		if (currentSrc.startsWith('echo-embed://')) {
+			const rawRest = currentSrc.slice('echo-embed://'.length);
+			const qIdx = rawRest.indexOf('?');
+			const embedId = (qIdx >= 0 ? rawRest.slice(0, qIdx) : rawRest).replace(/\/+$/, '');
+			const params = qIdx >= 0 ? new URLSearchParams(rawRest.slice(qIdx + 1)) : null;
+			const targetChatId = params?.get('chat_id')?.trim() || fallbackChatId;
+			activeEmbedChatId = targetChatId;
 
-	// Ensure event listener bound only while component lives
-	onMount(() => {
-		window.addEventListener('message', onMessage);
+			if (!isValidEmbedId(embedId) || !targetChatId) {
+				loadError = $i18n.t('echo.embed.invalid_id', { defaultValue: 'Identifiant embed invalide' });
+				renderedSrcdoc = '';
+				resolvedSrcUrl = undefined;
+				return;
+			}
+
+			void (async () => {
+				try {
+					const html = await fetchEchoEmbedHtml(getEchoToken(), targetChatId, embedId);
+					if (seq !== loadSeq) return;
+					revokeBlobUrls();
+					renderedSrcdoc = await prepareHtmlDocument(html);
+					resolvedSrcUrl = undefined;
+				} catch (err) {
+					if (seq !== loadSeq) return;
+					loadError =
+						err instanceof Error
+							? err.message
+							: $i18n.t('echo.embed.load_error', { defaultValue: 'Chargement embed impossible' });
+					renderedSrcdoc = '';
+				}
+			})();
+			return;
+		}
+
+		activeEmbedChatId = fallbackChatId;
+		if (/^https?:\/\//i.test(currentSrc) || currentSrc.startsWith('/')) {
+			revokeBlobUrls();
+			renderedSrcdoc = '';
+			resolvedSrcUrl = currentSrc;
+			return;
+		}
+
+		void (async () => {
+			revokeBlobUrls();
+			const prepared = await prepareHtmlDocument(currentSrc);
+			if (seq !== loadSeq) return;
+			renderedSrcdoc = prepared;
+			resolvedSrcUrl = undefined;
+		})();
+	});
+
+	$effect(() => {
+		const win = iframeEl?.contentWindow ?? null;
+		if (registeredWin && registeredWin !== win) {
+			unregisterEmbedWindow(registeredWin);
+			registeredWin = null;
+		}
+		if (win && win !== registeredWin) {
+			registerEmbedWindow(win);
+			registeredWin = win;
+		}
 	});
 
 	onDestroy(() => {
-		window.removeEventListener('message', onMessage);
-		if (registeredWindow) {
-			embedWindows.delete(registeredWindow);
+		if (registeredWin) {
+			unregisterEmbedWindow(registeredWin);
+			registeredWin = null;
 		}
+		revokeBlobUrls();
 	});
 </script>
 
-{#if iframeDoc}
+<svelte:window onmessage={handleMessage} />
+
+{#if loadError}
+	<div class="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+		{loadError}
+	</div>
+{:else}
 	<iframe
-		bind:this={iframe}
-		srcdoc={injectCsp(resolveEchoAssetsOrigin(iframeDoc), $config?.ui?.iframe_csp ?? '')}
+		bind:this={iframeEl}
 		{title}
-		class={iframeClassName}
-		style={`${initialHeight ? `height:${initialHeight}px;` : ''}`}
-		width="100%"
-		frameborder="0"
-		{sandbox}
-		{allowFullscreen}
-		on:load={onLoad}
-	/>
-{:else if iframeSrc}
-	<iframe
-		bind:this={iframe}
-		src={iframeSrc}
-		{title}
-		class={iframeClassName}
-		style={`${initialHeight ? `height:${initialHeight}px;` : ''}`}
-		width="100%"
-		frameborder="0"
-		{sandbox}
-		referrerpolicy={referrerPolicy}
-		{allowFullscreen}
-		on:load={onLoad}
-	/>
+		sandbox={ECHO_IFRAME_SANDBOX}
+		src={resolvedSrcUrl}
+		srcdoc={renderedSrcdoc || undefined}
+		referrerpolicy="no-referrer"
+		style="height: {initialHeight}px"
+		class={className}
+		onload={() => {
+			if (iframeEl?.contentWindow && iframeEl.contentWindow !== registeredWin) {
+				if (registeredWin) unregisterEmbedWindow(registeredWin);
+				registerEmbedWindow(iframeEl.contentWindow);
+				registeredWin = iframeEl.contentWindow;
+			}
+		}}
+	></iframe>
 {/if}
