@@ -24,10 +24,103 @@ export interface SharedChatItem {
 	[key: string]: unknown;
 }
 
-export async function getChatById(token: string, id: string): Promise<Record<string, unknown>> {
+export async function getChatById(
+	token: string,
+	id: string,
+	options?: { windowed?: boolean; limit?: number }
+): Promise<Record<string, unknown>> {
+	const params = new URLSearchParams();
+	if (options?.windowed) params.set('windowed', 'true');
+	if (typeof options?.limit === 'number' && options.limit > 0) {
+		params.set('limit', String(options.limit));
+	}
+	const qs = params.toString();
 	return apiRequest<Record<string, unknown>>(
-		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(id)}`,
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`,
 		{ method: 'GET', token }
+	);
+}
+
+export async function getChatByShareId(
+	token: string,
+	shareId: string
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/share/${encodeURIComponent(shareId)}`,
+		{ method: 'GET', token }
+	);
+}
+
+export async function cloneSharedChatById(
+	token: string,
+	id: string,
+	title?: string
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(id)}/clone/shared`,
+		{
+			method: 'POST',
+			token,
+			json: title ? { title } : {}
+		}
+	);
+}
+
+export async function deleteChatMessageById(
+	token: string,
+	chatId: string,
+	messageId: string
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+		{ method: 'DELETE', token }
+	);
+}
+
+export async function updateChatMessageById(
+	token: string,
+	chatId: string,
+	messageId: string,
+	body: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+		{
+			method: 'POST',
+			token,
+			json: body
+		}
+	);
+}
+
+export async function resolveChatMessageToolCall(
+	token: string,
+	chatId: string,
+	messageId: string,
+	payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/resolve`,
+		{
+			method: 'POST',
+			token,
+			json: payload
+		}
+	);
+}
+
+export async function updateChatParams(
+	token: string,
+	chatId: string,
+	params: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+	return apiRequest<Record<string, unknown>>(
+		`${WEBUI_API_BASE_URL}/chats/${encodeURIComponent(chatId)}/params`,
+		{
+			method: 'PATCH',
+			token,
+			json: params
+		}
 	);
 }
 

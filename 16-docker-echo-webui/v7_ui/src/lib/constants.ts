@@ -27,6 +27,15 @@ export const SHELL_LIMITS = {
 	pastedTextCharLimit: 1_000
 } as const;
 
+export const CHAT_LIMITS = {
+	windowMaxMessages: 80,
+	eagerDetailsTail: 8,
+	pageStep: 8,
+	resultPreviewChars: 10_000,
+	lazyDetailsBatchMax: 50,
+	taskMaxIndentDepth: 4
+} as const;
+
 export const SUPPORTED_FILE_TYPE = [
 	'application/epub+zip',
 	'application/pdf',

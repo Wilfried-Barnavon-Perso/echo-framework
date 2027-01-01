@@ -1,7 +1,8 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 7.0.0.1
+// version: 7.0.0.2
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -23,12 +24,30 @@ const ZONE_A_PREFIXES: Array<{ prefix: string; target: string }> = [
 	{ prefix: '$lib/utils/echo', target: path.join(zoneALibRoot, 'utils', 'echo') }
 ];
 
+function resolveNodeModuleFile(relPath: string): string | null {
+	for (const base of [path.resolve(rootDir, 'node_modules'), path.resolve(rootDir, '..', 'node_modules')]) {
+		const candidate = path.join(base, relPath);
+		if (fs.existsSync(candidate)) {
+			return candidate.replace(/\\/g, '/');
+		}
+	}
+	return null;
+}
+
+const CHARTJS_UMD_SPEC = 'chart.js/dist/chart.umd.min.js';
+
 function echoZoneAAliasPlugin(): Plugin {
 	const v7UiLibPrefix = path.resolve(rootDir, 'src', 'lib').replace(/\\/g, '/');
 	return {
 		name: 'echo-zone-a-alias',
 		enforce: 'pre',
 		async resolveId(source, importer, options) {
+			if (source === CHARTJS_UMD_SPEC || source === `${CHARTJS_UMD_SPEC}?raw`) {
+				const resolved = resolveNodeModuleFile(CHARTJS_UMD_SPEC);
+				if (resolved) {
+					return source.endsWith('?raw') ? `${resolved}?raw` : resolved;
+				}
+			}
 			const normalized = source.replace(/\\/g, '/');
 			for (const { prefix, target } of ZONE_A_PREFIXES) {
 				const rewrittenPrefix = `${v7UiLibPrefix}${prefix.slice('$lib'.length)}`;

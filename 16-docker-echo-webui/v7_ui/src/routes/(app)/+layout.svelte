@@ -1,7 +1,8 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { onDestroy, onMount, type Snippet } from 'svelte';
-	import { get } from 'svelte/store';
+	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
+	import { get, type Writable } from 'svelte/store';
+	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { SHELL_LIMITS } from '$lib/constants';
@@ -45,8 +46,15 @@
 	import SearchModal from '$lib/components/layout/Modals/SearchModal.svelte';
 	import ChatTabs from '$lib/components/chat/ChatTabs/ChatTabs.svelte';
 	import NativeDesktop from '$lib/components/desktop/NativeDesktop.svelte';
+	import EchoMarkdown from '$lib/components/chat/Messages/Markdown/EchoMarkdown.svelte';
+	import Messages from '$lib/components/chat/Messages.svelte';
+	import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
+	import ConfirmDialog from '$lib/components/chat/ConfirmDialog.svelte';
+	import { isEmbedWindow } from '$lib/utils/embedWindows';
 
 	let { children }: { children: Snippet } = $props();
+
+	const i18n = getContext<Writable<I18nInstance>>('i18n');
 
 	let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 	let stopWm: (() => void) | null = null;
@@ -56,6 +64,7 @@
 	let searchOpen = $state(false);
 	let navbarTitle = $state('');
 	let tabsState = $state<PanelTabs>(emptyTabs());
+	let embedActionConfirm = $state<{ prompt: string; submit: boolean } | null>(null);
 
 	const isPending = $derived($user?.role === 'pending');
 
@@ -137,8 +146,23 @@
 		}
 	}
 
+	function handleEmbedMessage(event: MessageEvent) {
+		if (!isEmbedWindow(event.source) || !event.data || typeof event.data !== 'object') return;
+		const { type, data } = event.data as { type?: string; data?: unknown };
+		if (type === 'input:prompt' || type === 'input:prompt:submit' || type === 'action:submit') {
+			const promptText = typeof data === 'string' ? data : '';
+			if (!promptText) return;
+			embedActionConfirm = {
+				prompt: promptText,
+				submit: type !== 'input:prompt'
+			};
+		}
+	}
+
 	onMount(() => {
 		registerEchoHostComponents({
+			Markdown: EchoMarkdown as unknown as EchoHostComponent,
+			Messages: Messages as unknown as EchoHostComponent,
 			NativeDesktop: NativeDesktop as unknown as EchoHostComponent
 		});
 
@@ -184,6 +208,7 @@
 		window.addEventListener('echo:channel-invite', handleChannelInvite);
 		window.addEventListener('hashchange', handleCodexHash);
 		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('message', handleEmbedMessage);
 		handleCodexHash();
 
 		return () => {
@@ -191,6 +216,7 @@
 			window.removeEventListener('echo:channel-invite', handleChannelInvite);
 			window.removeEventListener('hashchange', handleCodexHash);
 			window.removeEventListener('keydown', handleKeydown);
+			window.removeEventListener('message', handleEmbedMessage);
 		};
 	});
 
@@ -226,4 +252,20 @@
 	</div>
 	<InboxHost />
 	<SearchModal bind:show={searchOpen} />
+	<EchoCloneHud />
+	{#if embedActionConfirm}
+		<ConfirmDialog
+			show={true}
+			title={$i18n.t('echo.confirm.title', { defaultValue: 'Confirmation' })}
+			message={embedActionConfirm.prompt}
+			onConfirm={() => {
+				const pending = embedActionConfirm;
+				embedActionConfirm = null;
+				if (pending) {
+					window.dispatchEvent(new CustomEvent('echo:embed-prompt', { detail: pending }));
+				}
+			}}
+			onCancel={() => (embedActionConfirm = null)}
+		/>
+	{/if}
 {/if}

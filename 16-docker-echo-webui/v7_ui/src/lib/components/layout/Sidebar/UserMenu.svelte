@@ -93,6 +93,14 @@
 	}}
 />
 
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && show) {
+			show = false;
+		}
+	}}
+/>
+
 <div class="relative">
 	<button
 		type="button"
