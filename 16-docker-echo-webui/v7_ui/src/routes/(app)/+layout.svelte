@@ -1,16 +1,30 @@
 <!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
 <script lang="ts">
-	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
-	import { get, type Writable } from 'svelte/store';
-	import type { i18n as I18nInstance } from 'i18next';
+	import { onDestroy, onMount, type Snippet } from 'svelte';
+	import { get } from 'svelte/store';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { SHELL_LIMITS } from '$lib/constants';
-	import { banners, chatId, config, mobile, models, settings, tools, user } from '$lib/stores';
+	import {
+		banners,
+		chatId,
+		config,
+		mobile,
+		models,
+		settings,
+		showTabs,
+		tools,
+		user
+	} from '$lib/stores';
 	import { checkHealthHead, getBackendConfig, getModels, getTools } from '$lib/apis';
 	import { getSessionUser } from '$lib/apis/auths';
+	import { createNewChat } from '$lib/apis/chats';
 	import { getBanners } from '$lib/apis/configs';
 	import { getUserSettings } from '$lib/apis/users';
+	import {
+		registerEchoHostComponents,
+		type EchoHostComponent
+	} from '$lib/stores/echo/hostComponents';
 	import {
 		refreshEchoChannels,
 		refreshEchoLlmCatalog,
@@ -19,10 +33,18 @@
 		subscribeEchoWmEvents,
 		type EchoTabKind
 	} from '$lib/stores/echo';
+	import { emptyTabs, type PanelTabs } from '$lib/components/chat/ChatTabs/tabs';
+	import { loadKeybindings, matchesShortcut, Shortcut } from '$lib/shortcuts';
 	import { setAppFontFamily, setHighContrastMode, setTextScale } from '$lib/utils/text-scale';
+	import { refreshChatList } from '$lib/stores/chatList';
 	import BannerComponent from '$lib/components/common/Banner.svelte';
-
-	const i18n = getContext<Writable<I18nInstance>>('i18n');
+	import AccountPending from '$lib/components/layout/Sidebar/AccountPending.svelte';
+	import Sidebar from '$lib/components/layout/Sidebar/Sidebar.svelte';
+	import Navbar from '$lib/components/layout/Navbar/Navbar.svelte';
+	import InboxHost from '$lib/components/layout/Inbox/InboxHost.svelte';
+	import SearchModal from '$lib/components/layout/Modals/SearchModal.svelte';
+	import ChatTabs from '$lib/components/chat/ChatTabs/ChatTabs.svelte';
+	import NativeDesktop from '$lib/components/desktop/NativeDesktop.svelte';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -30,6 +52,10 @@
 	let stopWm: (() => void) | null = null;
 	let unsubscribeWm: (() => void) | null = null;
 	let mediaCleanup: (() => void) | null = null;
+
+	let searchOpen = $state(false);
+	let navbarTitle = $state('');
+	let tabsState = $state<PanelTabs>(emptyTabs());
 
 	const isPending = $derived($user?.role === 'pending');
 
@@ -57,12 +83,33 @@
 		if (nextModels.status === 'fulfilled') models.set(nextModels.value);
 	}
 
+	async function handleNewChat() {
+		const token = localStorage.getItem('token') ?? '';
+		try {
+			const created = await createNewChat(token, {
+				title: 'New Chat',
+				history: { messages: {} }
+			});
+			if (created?.id) {
+				await refreshChatList(token, { refreshPinned: true });
+				await goto(`/c/${created.id}`);
+				return;
+			}
+		} catch {
+			// Fallback navigation racine
+		}
+		chatId.set('');
+		navbarTitle = '';
+		await goto('/');
+	}
+
 	function handleOpenTab(event: Event) {
 		const detail = (
 			event as CustomEvent<{ chatId?: string; tab?: string; payload?: Record<string, unknown> }>
 		).detail;
 		if (detail?.tab) {
 			requestEchoTabOpen(detail.chatId ?? get(chatId), detail.tab as EchoTabKind, detail.payload);
+			showTabs.set(true);
 		}
 	}
 
@@ -77,7 +124,24 @@
 		}
 	}
 
+	function handleKeydown(event: KeyboardEvent) {
+		const bindings = loadKeybindings();
+		if (matchesShortcut(event, Shortcut.SEARCH, { bindings })) {
+			event.preventDefault();
+			searchOpen = true;
+		} else if (matchesShortcut(event, Shortcut.NEW_CHAT, { bindings })) {
+			event.preventDefault();
+			void handleNewChat();
+		} else if (matchesShortcut(event, Shortcut.CLOSE_MODAL, { bindings }) && searchOpen) {
+			searchOpen = false;
+		}
+	}
+
 	onMount(() => {
+		registerEchoHostComponents({
+			NativeDesktop: NativeDesktop as unknown as EchoHostComponent
+		});
+
 		const currentUser = get(user);
 		if (!currentUser) {
 			const redirect = encodeURIComponent(`${get(page).url.pathname}${get(page).url.search}`);
@@ -119,12 +183,14 @@
 		window.addEventListener('echo:open-tab', handleOpenTab);
 		window.addEventListener('echo:channel-invite', handleChannelInvite);
 		window.addEventListener('hashchange', handleCodexHash);
+		window.addEventListener('keydown', handleKeydown);
 		handleCodexHash();
 
 		return () => {
 			window.removeEventListener('echo:open-tab', handleOpenTab);
 			window.removeEventListener('echo:channel-invite', handleChannelInvite);
 			window.removeEventListener('hashchange', handleCodexHash);
+			window.removeEventListener('keydown', handleKeydown);
 		};
 	});
 
@@ -137,21 +203,27 @@
 </script>
 
 {#if isPending}
-	<main class="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center">
-		<h1 class="text-xl font-semibold text-gray-900 dark:text-gray-100">
-			{$i18n.t('echo.shell.auth.pending_title')}
-		</h1>
-		<p class="max-w-md text-sm text-gray-600 dark:text-gray-400">
-			{$i18n.t('echo.shell.auth.pending_body')}
-		</p>
-	</main>
+	<AccountPending />
 {:else if $user}
-	<div class="flex min-h-dvh flex-col">
-		{#each $banners as banner (banner.id)}
-			<BannerComponent {banner} />
-		{/each}
-		<div class="min-h-0 flex-1">
-			{@render children()}
+	<div class="flex h-dvh w-full overflow-hidden bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+		<Sidebar onNewChat={handleNewChat} onOpenSearch={() => (searchOpen = true)} />
+		<div class="flex min-w-0 flex-1 flex-col">
+			{#each $banners as banner (banner.id)}
+				<BannerComponent {banner} />
+			{/each}
+			<Navbar bind:title={navbarTitle} />
+			<div class="flex min-h-0 flex-1 overflow-hidden">
+				<div class="min-w-0 flex-1 overflow-y-auto">
+					{@render children()}
+				</div>
+				{#if $showTabs}
+					<div class="w-[46%] min-w-[320px] max-w-[720px] border-l border-gray-200 dark:border-gray-800">
+						<ChatTabs chatId={$chatId} bind:tabs={tabsState} />
+					</div>
+				{/if}
+			</div>
 		</div>
 	</div>
+	<InboxHost />
+	<SearchModal bind:show={searchOpen} />
 {/if}

@@ -8,6 +8,6 @@
 	});
 </script>
 
-<main class="flex min-h-[60dvh] items-center justify-center p-6 text-xs font-mono text-gray-500">
+<main class="flex min-h-[60dvh] items-center justify-center p-6 font-mono text-xs text-gray-500">
 	{$page.params.id}
 </main>
