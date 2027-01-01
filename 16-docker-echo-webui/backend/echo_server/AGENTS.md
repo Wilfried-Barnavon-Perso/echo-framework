@@ -46,7 +46,7 @@
 - `routers/functions.py` (`v7.0.0.1`) : `22` routes (`10` actives + `12×403`).
 - `routers/configs.py` (`v7.0.0.1`) : `12` routes configs actives.
 - `routers/automations.py` (`v7.0.0.1`) : `9` routes automations/runs.
-- `routers/calendars.py` (`v7.0.0.1`) : `14` routes calendriers/RRULE/`/rsvp`.
+- `routers/calendars.py` (`v7.0.0.2`) : `14` routes calendriers/RRULE/`/rsvp` (signature `get_events_by_range` corrigée).
 - `routers/notifications.py` (`v7.0.0.1`) : `6` routes `/inbox*` curseur ns.
 - `routers/search.py` (`v7.0.0.1`) : `1` route `GET /api/v1/search`.
 - `routers/tasks.py` (`v7.0.0.1`) : `10` routes `/config` + Fast-Track.

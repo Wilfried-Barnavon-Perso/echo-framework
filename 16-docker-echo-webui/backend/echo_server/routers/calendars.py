@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Calendars Router (/api/v1/calendar)
 author: Wilfried BARNAVON
-version: 7.0.0.1
-description: 14 routes REST minces pour calendriers, événements récurrents RRULE (echo_scheduler), recherche, RSVP et ACL (Étage 3).
+version: 7.0.0.2
+description: 14 routes REST minces calendriers, événements RRULE, recherche, RSVP et ACL (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Lot V7-15 (fix(v7-smoke)) — Corrige l'ordre des arguments HostCalendarEvents.get_events_by_range.
 # 7.0.0.1: Lot V7-10 — Création du routeur calendars.py (14 routes).
 
 from __future__ import annotations
@@ -79,7 +80,9 @@ async def list_calendar_events(
 ) -> list[dict[str, Any]]:
     cals = await HostCalendars.get_calendars_by_user(str(user.id))
     allowed_ids = calendar_ids or [str(c.id) for c in cals]
-    rows = await HostCalendarEvents.get_events_by_range(allowed_ids, start, end)
+    rows = await HostCalendarEvents.get_events_by_range(
+        str(user.id), start, end, calendar_ids=allowed_ids
+    )
     ensure_echo_sys_path()
     from echo_scheduler import expand_recurring_event
 
