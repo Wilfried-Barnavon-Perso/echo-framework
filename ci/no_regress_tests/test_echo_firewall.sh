@@ -254,6 +254,13 @@ assert_contains "$UNIT_BLOCK" "PartOf=docker.service" "systemd: PartOf=docker.se
 assert_contains "$UNIT_BLOCK" "ExecStart=/opt/ECHO/echo-scripts/echo-firewall.sh start" "systemd: ExecStart"
 assert_contains "$UNIT_BLOCK" "ExecStop=/opt/ECHO/echo-scripts/echo-firewall.sh stop" "systemd: ExecStop"
 
+START_BLOCK=$(sed -n '/^start_firewall()/,/^}/p' "$TARGET_SCRIPT")
+STOP_BLOCK=$(sed -n '/^stop_firewall()/,/^}/p' "$TARGET_SCRIPT")
+assert_contains "$START_BLOCK" "INVOCATION_ID" "start_firewall: garde INVOCATION_ID"
+assert_contains "$START_BLOCK" "systemctl restart echo-firewall.service" "start_firewall: delegation systemctl restart"
+assert_contains "$STOP_BLOCK" "INVOCATION_ID" "stop_firewall: garde INVOCATION_ID"
+assert_contains "$STOP_BLOCK" "systemctl stop echo-firewall.service" "stop_firewall: delegation systemctl stop"
+
 echo "=== 7. Fallback IP invalide (docker inspect --type=container) ==="
 RULES_INVALID_IP=$(MOCK_ECHO_CLIENT_IP="invalid IP" bash "$TARGET_SCRIPT" --print-rules --mode=edge)
 assert_contains "$RULES_INVALID_IP" "-A ECHO-DOCKER -i br-echo-client -s 10.20.60.100 -d 10.20.60.28 -p tcp --dport 5000 -j ACCEPT" "invalid IP: fallback vers 10.20.60.28"

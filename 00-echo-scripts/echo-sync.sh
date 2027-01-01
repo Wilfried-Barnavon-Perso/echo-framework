@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-sync.sh
-# VERSION : 6.68.13.1
+# VERSION : 7.0.0.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : 
@@ -12,11 +12,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Fetch et clone Git shallow (--depth 1) ciblés sur TARGET_BRANCH avec refspec explicite.
 # 6.68.13.1: Préservation de sandbox-resolv.conf lors de la synchronisation 01-config (rsync --exclude et fallback).
 # 6.48.1.1: Préparation de $ECHO_ROOT/vendor-assets et pré-synchronisation best-effort via echo_assets.py.
 # 6.38.2.1: Synchronisation du code source 29-desktop-agent vers /opt/ECHO/desktop-agent pour cross-compilation BuildKit.
 # 6.37.0.1: Switched all CLI output and error messages to English.
-# 6.23.0.1: Pré-synchronisation de echo-globals.sh avant migration .secrets/.env, garde d'inode -ef et backfill ensure_echo_secrets sur instance existante.
 
 # --- 0. INITIALISATION CORE ---
 ECHO_ROOT="/opt/ECHO"
@@ -95,10 +95,10 @@ else
             cd "$SRC_DIR" || exit
             git init
             git remote add origin "$GIT_REPO"
-            git fetch origin
+            git fetch --depth 1 origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
             
             if git rev-parse --verify "origin/$TARGET_BRANCH" >/dev/null 2>&1; then
-                git checkout -f "$TARGET_BRANCH"
+                git checkout -f -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
                 git reset --hard "origin/$TARGET_BRANCH"
                 git branch --set-upstream-to="origin/$TARGET_BRANCH" "$TARGET_BRANCH" 2>/dev/null || true
             else
@@ -108,11 +108,10 @@ else
         else
             echo "   🆕 Repository not found. Performing clean clone..."
             mkdir -p "$ECHO_ROOT"
-            git clone "$GIT_REPO" "$SRC_DIR"
+            git clone --depth 1 --single-branch --branch "$TARGET_BRANCH" "$GIT_REPO" "$SRC_DIR"
             if [ $? -ne 0 ]; then echo "❌ Critical error: Unable to clone repository."; exit 1; fi
             
             cd "$SRC_DIR" || exit
-            git fetch origin
             if git rev-parse --verify "origin/$TARGET_BRANCH" > /dev/null 2>&1; then
                 # reset --hard : ignore les fichiers modifiés localement lors du clone (ex: .gitignore)
                 git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
@@ -126,12 +125,12 @@ else
         # Scénario B : Mise à jour (Reset Hard pour intégrité totale)
         echo "   📥 Aligning with remote repository..."
         cd "$SRC_DIR" || exit
-        git fetch origin
+        git fetch --depth 1 origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
         git reset --hard HEAD
         git clean -fd
         
         if git rev-parse --verify "origin/$TARGET_BRANCH" >/dev/null 2>&1; then
-            git checkout "$TARGET_BRANCH"
+            git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
             git reset --hard "origin/$TARGET_BRANCH"
         else
             echo "❌ ERROR: Remote branch '$TARGET_BRANCH' not found."

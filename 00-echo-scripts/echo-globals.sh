@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 7.0.0.2
+# VERSION : 7.0.0.3
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.3: Boucle bornée sans SIGPIPE et validation stricte de longueur dans generate_secret().
 # 7.0.0.2: Ajout WEBUI_SECRET_KEY (64 chars) dans ensure_echo_secrets() (fail-closed echo_server V7).
 # 7.0.0.1: Backfill ECHO_MAX_USERS="0" dans ensure_echo_secrets() (défaut illimité V7).
 # 6.68.23.1: Alignement ECHO_DOCKER_WORKER et ECHO_DOCKER_BROWSER sur docker-coding-worker et docker-browser-worker.
 # 6.68.13.1: Factorisation SSOT de ensure_sandbox_resolv_conf() avec auto-réparation si répertoire.
-# 6.56.1.1: Ajout ECHO_DOCKER_SOCKET_PROXY, ECHO_NET_AM_DOCKER_PREFIX ("10.20.70") et secret BW_API_TOKEN (64 chars).
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -89,14 +89,26 @@ ensure_echo_env_layout() {
 generate_secret() {
     local key=$1
     local length=$2
+    if [[ ! "$length" =~ ^[1-9][0-9]*$ ]]; then
+        echo "❌ CRITICAL: Invalid secret length '$length' for $key." >&2
+        return 1
+    fi
     local target_env="${ENV_FILE:-$ECHO_ENV_FILE}"
     [ "$target_env" = "$ECHO_ENV_SYMLINK" ] && target_env="$ECHO_ENV_FILE"
     mkdir -p "$(dirname "$target_env")"
     (umask 077 && touch "$target_env")
     chmod 600 "$target_env"
     if ! grep -qE "^${key}=(\"[^\"]*[^\"[:space:]][^\"]*\"|'[^']*[^'[:space:]][^']*'|[^\"'[:space:]]+)[[:space:]]*$" "$target_env" 2>/dev/null; then
-        local secret
-        secret=$(dd if=/dev/urandom bs=512 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c "$length")
+        local secret="" chunk=""
+        while [ "${#secret}" -lt "$length" ]; do
+            chunk=$(dd if=/dev/urandom bs=256 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9')
+            secret+="$chunk"
+        done
+        secret="${secret:0:$length}"
+        if [ "${#secret}" -ne "$length" ]; then
+            echo "❌ CRITICAL: Failed to generate ${length}-char secret for $key." >&2
+            return 1
+        fi
         sed -i "/^${key}=/d" "$target_env" 2>/dev/null || true
         echo "${key}=${secret}" >> "$target_env"
         echo "   🔑 Generating secret: $key"

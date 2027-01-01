@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-update.sh
-# VERSION : 6.68.13.1
+# VERSION : 7.0.0.1
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : MISE À JOUR RAPIDE (CODE ONLY) + HOT RELOAD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Détection empreinte Compose/.secrets/.env pré/post-sync et réconciliation ciblée docker compose up -d --no-build.
 # 6.68.13.1: Rechargement de echo-globals.sh, appel ensure_sandbox_resolv_conf() et remontée stricte des erreurs docker restart.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.18.16.1: Suppression des variables Compose inutilisées (DOCKER_COMPOSE_CMD, COMPOSE_FILE).
 # 6.0.0.1: Retrait de l'appel post-restart à config-owui.sh.
-# 5.231.42.1: Passage explicite de --env-file "$ECHO_ENV_FILE" à docker compose lors de la vérification du conteneur echo-open-webui.
 
 # --- INITIALISATION : CORE ECHO GLOBALS ---
 ECHO_ROOT="/opt/ECHO"
@@ -41,6 +41,21 @@ if [[ "$CURRENT_SCRIPT" != "/tmp/"* ]]; then
 fi
 
 
+compute_compose_env_hash() {
+    local f hash_input=""
+    for f in "$ECHO_CONFIG/stack-echo.yml" "$ECHO_CONFIG/bunkerweb-stack.yml" "$ECHO_ENV_FILE"; do
+        if [ -f "$f" ]; then
+            hash_input+=$(sha256sum "$f" 2>/dev/null | awk '{print $1}')
+        fi
+        hash_input+="|"
+    done
+    printf '%s' "$hash_input"
+}
+
+if [ -z "${_ECHO_UPDATE_PRE_HASH+x}" ]; then
+    export _ECHO_UPDATE_PRE_HASH="$(compute_compose_env_hash)"
+fi
+
 echo "🚀 STARTING QUICK UPDATE..."
 
 # --- 1. SYNC & DEPLOY (Centralisé) ---
@@ -63,6 +78,20 @@ if [ -f "$GLOBALS_FILE" ]; then
 fi
 if declare -F ensure_sandbox_resolv_conf >/dev/null 2>&1; then
     ensure_sandbox_resolv_conf
+fi
+
+POST_HASH="$(compute_compose_env_hash)"
+if [ "$POST_HASH" != "$_ECHO_UPDATE_PRE_HASH" ]; then
+    echo "🔄 [UPDATE] Compose manifest or .secrets/.env changed: reconciling containers..."
+    if ! init_echo_compose_cmd; then
+        exit 1
+    fi
+    build_echo_compose_args
+    if ! echo_compose "${ECHO_COMPOSE_ARGS[@]}" up -d --no-build --remove-orphans; then
+        echo "   ❌ Compose reconciliation failed (new image or build may be required). Run: echo-upgrade"
+        exit 1
+    fi
+    echo "   ✅ Compose state reconciled."
 fi
 
 echo "⚡ [UPDATE] Restarting Python services..."

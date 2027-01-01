@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-firewall.sh
-# VERSION : 6.56.1.1
+# VERSION : 7.0.0.1
 # AUTEUR  : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : PARE-FEU NETFILTER DYNAMIQUE (ECHO-INPUT, ECHO-DOCKER) & SERVICE SYSTEMD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Délégation systemctl restart/stop hors INVOCATION_ID pour synchroniser l'état active (exited) de echo-firewall.service.
 # 6.56.1.1: Isolation Netfilter de br-echo-docker (echo-admin-manager:20 -> echo-socket-proxy:31 port 2375, sans sortie WAN).
 # 6.37.0.1: Switched all CLI usage, error, and status messages to English.
 # 6.29.0.1: Typage docker inspect --type=container et validation IPv4 stricte dans resolve_container_ip.
 # 6.28.0.1: Isolation Netfilter de br-echo-client dans ECHO-INPUT et ECHO-DOCKER (echo-webui:100 -> echo-client:28 port 5000, sortie WAN autorisée).
-# 6.27.0.1: Création du script dédié de pare-feu Netfilter (ECHO-INPUT, ECHO-DOCKER) et du service systemd echo-firewall.service.
 
 set -euo pipefail
 
@@ -302,6 +302,12 @@ start_firewall() {
         return 1
     fi
 
+    if [ -z "${INVOCATION_ID:-}" ] && is_systemd_active && command -v systemctl >/dev/null 2>&1; then
+        ensure_systemd_service
+        systemctl restart echo-firewall.service
+        return 0
+    fi
+
     ensure_kernel_bridge_netfilter
     build_iptables_rules | iptables-restore --noflush
     ensure_hook_pos1 "INPUT" "ECHO-INPUT"
@@ -313,6 +319,12 @@ stop_firewall() {
     if ! command -v iptables >/dev/null 2>&1; then
         echo "❌ CRITICAL: iptables not found." >&2
         return 1
+    fi
+
+    if [ -z "${INVOCATION_ID:-}" ] && is_systemd_active && command -v systemctl >/dev/null 2>&1 \
+        && systemctl is-active --quiet echo-firewall.service 2>/dev/null; then
+        systemctl stop echo-firewall.service
+        return 0
     fi
 
     detach_and_delete_chain "INPUT" "ECHO-INPUT"

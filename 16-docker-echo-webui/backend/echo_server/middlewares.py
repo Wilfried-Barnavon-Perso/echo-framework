@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Pure ASGI Middlewares & SPA Static Serving
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: Chaîne middlewares Pure ASGI (zéro BaseHTTPMiddleware, zéro Redis/StarSessions) et SPAStaticFiles (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Remplacement du secret de session statique echo-dev-session par secrets.token_urlsafe(32).
 # 7.0.0.1: Lot V7-09 — Création middlewares.py et SPAStaticFiles (Cache-Control no-store SW/version.json).
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 import os
+import secrets
 import time
 from typing import Any
 
@@ -215,7 +217,10 @@ def install_middlewares(app: FastAPI) -> None:
         allow_headers=["*"],
     )
 
-    session_secret = os.getenv("WEBUI_SECRET_KEY", env.WEBUI_SECRET_KEY).strip() or "echo-dev-session"
+    session_secret = (
+        os.getenv("WEBUI_SECRET_KEY", env.WEBUI_SECRET_KEY).strip()
+        or secrets.token_urlsafe(32)
+    )
     app.add_middleware(
         SessionMiddleware,
         secret_key=session_secret,

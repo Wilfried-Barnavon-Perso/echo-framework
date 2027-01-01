@@ -16,7 +16,7 @@
 
 1. **Service & Versioning** :
    - Service Docker : `echo-webui` (`10.20.40.100:8080`, volume `echo-webui-data:/app/backend/data`).
-   - Version frontend disjointe : **`UI_VERSION` `7.0.0.1`** (UTF-8 LF sans newline final), alignée avec `Dockerfile` `LABEL version="7.0.0.1"` et lue par `scripts/build-info.js::resolveUiVersion()` (contrôlé par `test_visual_engines_html.py`).
+   - Version frontend disjointe : **`UI_VERSION` `7.0.0.2`** (UTF-8 LF sans newline final), alignée avec `Dockerfile` `LABEL version="7.0.0.2"` et lue par `scripts/build-info.js::resolveUiVersion()` (contrôlé par `test_visual_engines_html.py`).
 2. **Quota Utilisateurs & Sécurité** :
    - **`ECHO_MAX_USERS = 0`** par défaut (illimité, aucune clause 4 tierce).
    - Forward Auth SSO BunkerWeb (`X-Webui-{User,Name,Gender}`, `X-Echo-Sso-Secret`) ou mode LAN local sans BunkerWeb.

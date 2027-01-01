@@ -153,7 +153,7 @@ ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV DOCKER=true
 
 LABEL maintainer="Wilfried BARNAVON"
-LABEL version="7.0.0.1"
+LABEL version="7.0.0.2"
 LABEL description="ECHO-UI V7 (Apache License 2.0)"
 
 CMD ["python3", "-m", "uvicorn", "echo_server.app:app", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]

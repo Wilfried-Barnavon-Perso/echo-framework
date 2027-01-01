@@ -1102,6 +1102,89 @@ class TestCryptoHardening(unittest.TestCase):
         toml_path = REPO_ROOT / "16-docker-echo-webui" / "pyproject.toml"
         self.assertFalse(toml_path.exists(), "pyproject.toml Open WebUI doit être supprimé en V7")
 
+    def test_v7_field_hardening_scripts_and_middleware(self) -> None:
+        """Valide le durcissement terrain V7 (generate_secret, shallow sync, update reconcile, embedding, middleware)."""
+        globals_raw = (REPO_ROOT / "00-echo-scripts" / "echo-globals.sh").read_text(encoding="utf-8")
+        sync_raw = (REPO_ROOT / "00-echo-scripts" / "echo-sync.sh").read_text(encoding="utf-8")
+        update_raw = (REPO_ROOT / "00-echo-scripts" / "echo-update.sh").read_text(encoding="utf-8")
+        stack_raw = (REPO_ROOT / "01-config" / "stack-echo.yml").read_text(encoding="utf-8")
+        mw_raw = (
+            REPO_ROOT / "16-docker-echo-webui" / "backend" / "echo_server" / "middlewares.py"
+        ).read_text(encoding="utf-8")
+
+        def _active(text: str) -> str:
+            return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+        sync_active = _active(sync_raw)
+        self.assertIn(
+            'git fetch --depth 1 origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"',
+            sync_active,
+        )
+        self.assertIn(
+            'git clone --depth 1 --single-branch --branch "$TARGET_BRANCH"',
+            sync_active,
+        )
+        self.assertNotRegex(sync_active, r"(?m)^\s*git fetch origin\s*$")
+
+        update_active = _active(update_raw)
+        self.assertIn("compute_compose_env_hash", update_active)
+        self.assertIn("_ECHO_UPDATE_PRE_HASH", update_active)
+        self.assertIn("up -d --no-build --remove-orphans", update_active)
+
+        stack = yaml.safe_load(stack_raw)
+        embed_hc = stack["services"]["echo-embedding"]["healthcheck"]
+        self.assertEqual(embed_hc["start_period"], "1500s")
+        self.assertEqual(embed_hc["retries"], 20)
+
+        mw_active = _active(mw_raw)
+        self.assertNotIn("echo-dev-session", mw_active)
+        self.assertIn("secrets.token_urlsafe(32)", mw_active)
+
+        bash_candidates = [Path(r"C:\Program Files\Git\bin\bash.exe")]
+        which_bash = shutil.which("bash")
+        if which_bash:
+            bash_candidates.append(Path(which_bash))
+        bash_exe = next((str(p) for p in bash_candidates if p.is_file()), None)
+        if not bash_exe:
+            self.skipTest("Bash executable unavailable for generate_secret behavioral checks.")
+
+        fn_match = re.search(
+            r"^generate_secret\(\)\s*\{.*?^\}", globals_raw, re.MULTILINE | re.DOTALL
+        )
+        self.assertIsNotNone(fn_match, "Missing shell function: generate_secret")
+        fn_body = fn_match.group(0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_file = Path(tmpdir) / ".env"
+            env_posix = env_file.as_posix()
+            snippet = (
+                "set -euo pipefail\n"
+                f'ECHO_ENV_FILE="{env_posix}"\n'
+                f'ECHO_ENV_SYMLINK="{env_posix}.link"\n'
+                f"{fn_body}\n"
+                'generate_secret "SEC_64" 64 >/dev/null\n'
+                'generate_secret "SEC_128" 128 >/dev/null\n'
+                'if generate_secret "BAD_ZERO" 0 >/dev/null 2>&1; then exit 41; fi\n'
+                'if generate_secret "BAD_STR" abc >/dev/null 2>&1; then exit 42; fi\n'
+            )
+            res = subprocess.run(
+                [bash_exe, "-c", snippet],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = dict(
+                line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if "=" in line
+            )
+            self.assertRegex(lines.get("SEC_64", ""), r"^[A-Za-z0-9]{64}$")
+            self.assertRegex(lines.get("SEC_128", ""), r"^[A-Za-z0-9]{128}$")
+            self.assertNotIn("BAD_ZERO", lines)
+            self.assertNotIn("BAD_STR", lines)
+
 
 if __name__ == "__main__":
     unittest.main()

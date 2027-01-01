@@ -30,7 +30,7 @@
 - `workspace_service.py` (`v7.0.0.1`) : `verify_profile_image_url`, `invoke_mcp_app_rpc`, `render_office_preview`, `split_audio_with_ffmpeg`, `run_fast_track_completion`.
 
 ### Étage 3 — Transport ASGI & Routeurs REST `/api/v1/*` (`SD3.2a` + `SD3.2b`)
-- `middlewares.py` (`v7.0.0.1`) : middlewares Pure ASGI et `SPAStaticFiles`.
+- `middlewares.py` (`v7.0.0.2`) : middlewares Pure ASGI et `SPAStaticFiles` (secret de session éphémère aléatoire `secrets.token_urlsafe(32)` en repli hors prod).
 - `app.py` (`v7.0.0.3`) : `create_app()`, `lifespan` (`scheduler_worker_loop`), `HostRuntime.register`, sondes, `18` routeurs `/api/v1/*`, `echo_mount`, statiques (`/static/{asset_path}` avec replis `build/static`, branding, `custom.css` `200`).
 - `echo_mount.py` (`v7.0.0.2`) : `18` routeurs `/echo/v1/*` (`19` préfixes), `echo_audio`, modèles/inférence (gardes HTTP `400`/`503` JSON), tâches et relais LAN `WS /ws/edge-embed`.
 - `routers/__init__.py` (`v7.0.0.2`) : exports des `18` routeurs REST `/api/v1/*`.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # ECHO FRAMEWORK
-# VERSION : 7.0.0.2
+# VERSION : 7.0.0.3
 # ==============================================================================
 # Ce fichier ne gere QUE la couche applicative "ECHO".
 # ==============================================================================
@@ -29,12 +29,11 @@
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.3: Healthcheck echo-embedding élargi (start_period: 1500s, retries: 20) pour tolérer les liens lents au premier téléchargement GGUF.
 # 7.0.0.2: Injection WEBUI_SECRET_KEY depuis .secrets/.env vers echo-webui (requis fail-closed par echo_server V7).
 # 7.0.0.1: Injection ECHO_MAX_USERS (défaut 0) sur echo-webui/echo-admin-manager et relais X-Echo-Sso-Secret sur echo-webui.
 # 6.68.9.1: Mise à jour Qdrant v1.19.1 -> v1.20.4 (palier mineur unique, correctifs stabilité stockage/HNSW et sécurité).
 # 6.65.1.1: Alignement labels BunkerWeb sur echo-admin-manager (streaming sans buffering, MAX_CLIENT_SIZE=4096m, timeouts 600s/60s, USE_MODSECURITY=no).
-# 6.64.1.1: Préservation de $$upstream_http_cache_control par défaut dans CUSTOM_CONF_HTTP_mapcache sur les réponses non-HTML.
-# 6.61.0.1: Montage sandbox-resolv.conf et extra_hosts echo-webui sur echo-coding-worker (DNS gVisor), retrait montage sandbox-agent-readme.md.
 
 x-echo-logging: &echo-logging
   driver: "json-file"
@@ -724,8 +723,8 @@ services:
       test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:7997/health\")' 2>/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
-      retries: 30
-      start_period: 300s
+      retries: 20
+      start_period: 1500s
     depends_on:
       echo-qdrant:
         condition: service_healthy
