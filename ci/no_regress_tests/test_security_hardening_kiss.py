@@ -1129,6 +1129,7 @@ class TestCryptoHardening(unittest.TestCase):
         update_active = _active(update_raw)
         self.assertIn("compute_compose_env_hash", update_active)
         self.assertIn("_ECHO_UPDATE_PRE_HASH", update_active)
+        self.assertIn("compute_echo_detected_origins", update_active)
         self.assertIn("up -d --no-build --remove-orphans", update_active)
 
         stack = yaml.safe_load(stack_raw)

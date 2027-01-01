@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-update.sh
-# VERSION : 7.0.0.1
+# VERSION : 7.0.0.2
 # AUTEUR : Wilfried BARNAVON
 # ==============================================================================
 # ROLE : MISE À JOUR RAPIDE (CODE ONLY) + HOT RELOAD
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Appel compute_echo_detected_origins avant echo_compose up -d pour préserver ECHO_DETECTED_ORIGINS (CORS).
 # 7.0.0.1: Détection empreinte Compose/.secrets/.env pré/post-sync et réconciliation ciblée docker compose up -d --no-build.
 # 6.68.13.1: Rechargement de echo-globals.sh, appel ensure_sandbox_resolv_conf() et remontée stricte des erreurs docker restart.
 # 6.37.0.1: Switched all CLI output and error messages to English.
 # 6.18.16.1: Suppression des variables Compose inutilisées (DOCKER_COMPOSE_CMD, COMPOSE_FILE).
-# 6.0.0.1: Retrait de l'appel post-restart à config-owui.sh.
 
 # --- INITIALISATION : CORE ECHO GLOBALS ---
 ECHO_ROOT="/opt/ECHO"
@@ -85,6 +85,9 @@ if [ "$POST_HASH" != "$_ECHO_UPDATE_PRE_HASH" ]; then
     echo "🔄 [UPDATE] Compose manifest or .secrets/.env changed: reconciling containers..."
     if ! init_echo_compose_cmd; then
         exit 1
+    fi
+    if declare -F compute_echo_detected_origins >/dev/null 2>&1; then
+        compute_echo_detected_origins
     fi
     build_echo_compose_args
     if ! echo_compose "${ECHO_COMPOSE_ARGS[@]}" up -d --no-build --remove-orphans; then
