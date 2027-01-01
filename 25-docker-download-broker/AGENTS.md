@@ -8,8 +8,9 @@ Ce dossier contient le service **ECHO Download Broker**. C'est un démon asynchr
 
 ## 2. Cartographie des Fichiers et Algorithmes
 
-### `download_broker.py` (v6.45.1.1)
-Démon Python asynchrone exécutant une boucle de scrutation (`asyncio.sleep(3)`).
+### `download_broker.py` (v7.0.0.1)
+Démon Python asynchrone exécutant une boucle de scrutation (`_POLL_INTERVAL_SECONDS = 3`).
+- **Heartbeat & Healthcheck Docker** : Purge `/tmp/download_broker.heartbeat` au démarrage de `main()` (`_clear_heartbeat`) pour éviter tout faux positif résiduel après redémarrage, puis rafraîchit ce fichier avec le PID courant (`_touch_heartbeat`) après chaque exécution de `process_downloads()`, permettant au `healthcheck` de `stack-echo.yml` de vérifier une fraîcheur `< 30s` sans port TCP supplémentaire.
 - **Garbage Collection des Branches Mortes** : Parcourt `/app/downloads/{uid}/{cid}` (en ignorant les répertoires système préfixés par `.` ou `_`) et supprime immédiatement (`shutil.rmtree`) tout répertoire de téléchargement dont le dossier de chat correspondant n'existe plus dans le Vault (`/app/backend/data/users/{uid}/chats/{cid}`).
 - **Collecte des Flux N8N (`/n8n/{wf_id}/`), Browser (`/browser/`) & MCP (`/mcp/`)** :
   - Applique une **Sécurité MTime (`time.time() - st_mtime >= 3.0s`)** et ignore les fichiers `.part` pour garantir que l'écriture du fichier par N8N, Playwright ou le MCP Broker est totalement achevée.

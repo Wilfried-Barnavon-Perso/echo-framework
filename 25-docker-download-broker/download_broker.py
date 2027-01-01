@@ -3,11 +3,12 @@
 """
 title: ECHO Download Broker
 author: Wilfried BARNAVON
-version: 6.45.1.1
+version: 7.0.0.1
 description: Composant du système ECHO : Download Broker.
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.1: Ajout du heartbeat fichier /tmp/download_broker.heartbeat dans main() pour le healthcheck Docker.
 # 6.45.1.1: Enregistrement du nom d'origine sans préfixe {fid}_ dans echo_resources.name pour les flux n8n, Browser et MCP.  # noqa: E501
 # 5.231.37.1: Prise en charge de la Drop-Zone /mcp/ et validation hexadécimale stricte du préfixe fid.
 # 5.226.18.0: Alignement sur le versioning global ECHO.
@@ -25,6 +26,21 @@ from echo_state_manager import EchoStateManager  # noqa: E402
 from echo_constants import FILE_INGESTION_STATUS, ECHO_USERS_ROOT, get_gemini_mime  # noqa: E402
 
 _HEX_CHARS = frozenset("0123456789abcdef")
+_HEARTBEAT_PATH = Path("/tmp/download_broker.heartbeat")
+_POLL_INTERVAL_SECONDS = 3
+
+
+def _clear_heartbeat() -> None:
+    """Supprime un éventuel heartbeat résiduel au démarrage du processus."""
+    try:
+        _HEARTBEAT_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _touch_heartbeat() -> None:
+    """Met à jour le fichier heartbeat attestant la vivacité de la boucle."""
+    _HEARTBEAT_PATH.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
 
 def _extract_hex_fid_and_rest(filename: str):
@@ -215,9 +231,11 @@ async def process_downloads():
 
 async def main():
     print("ECHO Download Broker démarré...")
+    _clear_heartbeat()
     while True:
         await process_downloads()
-        await asyncio.sleep(3)  # Polling réactif mais doux
+        _touch_heartbeat()
+        await asyncio.sleep(_POLL_INTERVAL_SECONDS)  # Polling réactif mais doux
 
 
 if __name__ == "__main__":

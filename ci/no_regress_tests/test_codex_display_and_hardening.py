@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import types
@@ -13,6 +14,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 import httpx
+import yaml
 from fastapi import FastAPI
 import importlib.util
 import sys
@@ -560,6 +562,52 @@ class TestDownloadBrokerResourceNames(
             chat_link = os.path.join(chat_files_dir, disk_name)
             self.assertTrue(os.path.exists(chat_link))
             self.assertIn((res["storage_path"], chat_link), symlink_calls)
+
+    async def test_heartbeat_helpers_and_main_loop(self) -> None:
+        hb_path = Path(self.tmp_root) / "download_broker.heartbeat"
+        hb_path.write_text("stale\n", encoding="utf-8")
+
+        with mock.patch.object(self.broker_mod, "_HEARTBEAT_PATH", hb_path):
+            self.broker_mod._clear_heartbeat()
+            self.assertFalse(hb_path.exists())
+
+            self.broker_mod._touch_heartbeat()
+            self.assertTrue(hb_path.is_file())
+            self.assertEqual(hb_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+
+            hb_path.write_text("stale\n", encoding="utf-8")
+            cleared_before_cycle = False
+
+            async def _fake_process() -> None:
+                nonlocal cleared_before_cycle
+                cleared_before_cycle = not hb_path.exists()
+
+            async def _stop_after_one_cycle(delay: float) -> None:
+                self.assertEqual(delay, self.broker_mod._POLL_INTERVAL_SECONDS)
+                raise asyncio.CancelledError()
+
+            with (
+                mock.patch.object(self.broker_mod, "process_downloads", side_effect=_fake_process),
+                mock.patch.object(self.broker_mod.asyncio, "sleep", side_effect=_stop_after_one_cycle),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.broker_mod.main()
+
+            self.assertTrue(cleared_before_cycle)
+            self.assertTrue(hb_path.is_file())
+            self.assertEqual(hb_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+
+    def test_stack_echo_download_broker_healthcheck(self) -> None:
+        stack_path = REPO_ROOT / "01-config" / "stack-echo.yml"
+        stack = yaml.safe_load(stack_path.read_text(encoding="utf-8"))
+        hc = stack["services"]["echo-download-broker"]["healthcheck"]
+        self.assertEqual(hc["test"][0], "CMD-SHELL")
+        self.assertIn("/tmp/download_broker.heartbeat", hc["test"][1])
+        self.assertIn("< 30", hc["test"][1])
+        self.assertEqual(hc["interval"], "15s")
+        self.assertEqual(hc["timeout"], "5s")
+        self.assertEqual(hc["retries"], 5)
+        self.assertEqual(hc["start_period"], "15s")
 
 
 echo_codex_tool = None
