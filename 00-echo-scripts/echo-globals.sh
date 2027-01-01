@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
 # SCRIPT : echo-globals.sh
-# VERSION : 7.0.0.1
+# VERSION : 7.0.0.2
 # AUTEUR : Wilfried BARNAVON
 # ROLE : Centralisation des constantes de chemins pour le framework ECHO
 # ==============================================================================
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Ajout WEBUI_SECRET_KEY (64 chars) dans ensure_echo_secrets() (fail-closed echo_server V7).
 # 7.0.0.1: Backfill ECHO_MAX_USERS="0" dans ensure_echo_secrets() (défaut illimité V7).
 # 6.68.23.1: Alignement ECHO_DOCKER_WORKER et ECHO_DOCKER_BROWSER sur docker-coding-worker et docker-browser-worker.
 # 6.68.13.1: Factorisation SSOT de ensure_sandbox_resolv_conf() avec auto-réparation si répertoire.
 # 6.56.1.1: Ajout ECHO_DOCKER_SOCKET_PROXY, ECHO_NET_AM_DOCKER_PREFIX ("10.20.70") et secret BW_API_TOKEN (64 chars).
-# 6.54.1.1: Ajout ECHO_AUDIT_HMAC_KEY et backfill OTEL_EXPORTER_OTLP_ENDPOINT / ECHO_LOG_FORMAT.
 
 # Racine principale du framework
 export ECHO_ROOT="/opt/ECHO"
@@ -114,6 +114,7 @@ ensure_echo_secrets() {
     generate_secret "ECHO_BACKUP_ENCRYPTION_KEY" 64
     generate_secret "ECHO_AUDIT_HMAC_KEY" 64
     generate_secret "BW_API_TOKEN" 64
+    generate_secret "WEBUI_SECRET_KEY" 64
 
     # Migration one-shot éventuelle (.owui-admin-secret -> ECHO_ADMIN_PASSWORD) puis purge du reliquat V5
     local target_env="${ENV_FILE:-$ECHO_ENV_FILE}"
