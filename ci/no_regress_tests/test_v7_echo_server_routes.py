@@ -3,12 +3,13 @@
 """
 title: ECHO V7 Full ASGI Routes, Sovereign Mounts & Gate 2 Tests (Lot V7-10)
 author: Wilfried BARNAVON
-version: 7.0.0.1
-description: Tests d'intégration réels sans mock (httpx.ASGITransport, WS TestClient, fixture V6/EBKP1, AST) clôturant D3.
+version: 7.0.0.2
+description: Tests d'intégration réels echo_server (httpx.ASGITransport, WS TestClient, V6/EBKP1, AST).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 7.0.0.1: Lot V7-10 — Suite complète Porte #2 (12×403 functions, chats/folders/files/tools/calendars/inbox/search/tasks/utils, 19 montages /echo/v1/*, WS /echo/v1/wm/ws & /ws/edge-embed, fixture V6, AST).
+# 7.0.0.2: Lot V7-14 (fix(v7-contract)) — Ajoute test_09_chat_windowed_payload et test_10_shared_chat_payload.
+# 7.0.0.1: Lot V7-10 — Suite Porte #2 (403, chats/files/tools, 19 montages, WS v2, V6/EBKP1, AST).
 
 from __future__ import annotations
 
@@ -257,7 +258,11 @@ class TestV7EchoServerRoutes(unittest.IsolatedAsyncioTestCase):
             admin_id, admin_hdr = await self._signup(client, "owner@echo.local", "Owner")
             user_id, user_hdr = await self._signup(client, "member@echo.local", "Member")
 
-            r_new = await client.post("/api/v1/chats/new", json={"chat": {"title": "Test Chat", "messages": []}}, headers=admin_hdr)
+            r_new = await client.post(
+                "/api/v1/chats/new",
+                json={"chat": {"title": "Test Chat", "messages": []}},
+                headers=admin_hdr,
+            )
             self.assertEqual(r_new.status_code, 200, r_new.text)
             cid = r_new.json()["id"]
 
@@ -510,6 +515,106 @@ class TestV7EchoServerRoutes(unittest.IsolatedAsyncioTestCase):
                 c["id"] for c in (await client.get(f"/api/v1/chats/folder/{fid}", headers=hdr)).json()
             ]
             self.assertNotIn(cid, folder_chat_ids_after)
+
+    async def test_09_chat_windowed_payload(self) -> None:
+        async with await self._boot_client() as client:
+            _, hdr = await self._signup(client, "windowed@echo.local", "Windowed")
+            messages: dict[str, dict[str, object]] = {}
+            prev_id: str | None = None
+            for i in range(1, 96):
+                mid = f"m-{i:03d}"
+                next_id = f"m-{i + 1:03d}" if i < 95 else None
+                messages[mid] = {
+                    "id": mid,
+                    "parentId": prev_id,
+                    "childrenIds": [next_id] if next_id else [],
+                    "role": "user" if i % 2 == 1 else "assistant",
+                    "content": f"Message {i}",
+                    "done": True,
+                    "timestamp": 1700000000 + i,
+                }
+                prev_id = mid
+
+            r_new = await client.post(
+                "/api/v1/chats/new",
+                json={
+                    "chat": {
+                        "title": "Long Windowed Chat",
+                        "history": {"currentId": "m-095", "messages": messages},
+                    }
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_new.status_code, 200, r_new.text)
+            cid = r_new.json()["id"]
+
+            r_win = await client.get(f"/api/v1/chats/{cid}?windowed=true", headers=hdr)
+            self.assertEqual(r_win.status_code, 200, r_win.text)
+            payload = r_win.json()
+            meta = payload.get("window_meta") or {}
+            self.assertTrue(meta.get("windowed"))
+            self.assertTrue(meta.get("has_older"))
+            loaded = ((payload.get("chat") or {}).get("history") or {}).get("messages") or {}
+            self.assertEqual(len(loaded), 80)
+            self.assertIn("tree_index", payload)
+            oldest = meta.get("oldest_loaded_id")
+            self.assertTrue(oldest)
+
+            r_slice = await client.get(f"/echo/v1/chats/{cid}/window?before_id={oldest}", headers=hdr)
+            self.assertEqual(r_slice.status_code, 200, r_slice.text)
+            slice_msgs = r_slice.json().get("messages") or {}
+            self.assertEqual(len(slice_msgs), 15)
+
+            r_details = await client.post(
+                f"/echo/v1/chats/{cid}/messages/details",
+                json={"message_ids": ["m-001", "m-095"]},
+                headers=hdr,
+            )
+            self.assertEqual(r_details.status_code, 200, r_details.text)
+            self.assertIn("messages", r_details.json())
+
+    async def test_10_shared_chat_payload(self) -> None:
+        async with await self._boot_client() as client:
+            _, hdr = await self._signup(client, "sharer@echo.local", "Sharer")
+            r_new = await client.post(
+                "/api/v1/chats/new",
+                json={
+                    "chat": {
+                        "title": "Shared Chat",
+                        "history": {
+                            "currentId": "sm-1",
+                            "messages": {
+                                "sm-1": {
+                                    "id": "sm-1",
+                                    "parentId": None,
+                                    "childrenIds": [],
+                                    "role": "user",
+                                    "content": "Bonjour partage",
+                                    "done": True,
+                                }
+                            },
+                        },
+                    }
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_new.status_code, 200, r_new.text)
+            cid = r_new.json()["id"]
+
+            r_share = await client.post(
+                f"/api/v1/chats/{cid}/share",
+                json={"share_mode": "continue"},
+                headers=hdr,
+            )
+            self.assertEqual(r_share.status_code, 200, r_share.text)
+            share_id = r_share.json()["id"]
+
+            r_get = await client.get(f"/api/v1/chats/share/{share_id}", headers=hdr)
+            self.assertEqual(r_get.status_code, 200, r_get.text)
+            shared_payload = r_get.json()
+            chat_inner = shared_payload.get("chat") or {}
+            self.assertEqual(chat_inner.get("share_mode"), "continue")
+            self.assertIn("sm-1", (chat_inner.get("history") or {}).get("messages") or {})
 
 
 if __name__ == "__main__":

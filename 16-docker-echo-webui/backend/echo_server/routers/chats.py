@@ -3,16 +3,18 @@
 """
 title: ECHO V7 Chats Router (/api/v1/chats)
 author: Wilfried BARNAVON
-version: 7.0.0.2
-description: Routes REST minces de gestion des conversations, vues bornées, partages, clones/forks et approbation d'outils (Étage 3).
+version: 7.0.0.3
+description: Routes REST minces chats, vues bornées, partages, clones/forks et approbation d'outils (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 7.0.0.2: Lot V7-12 (fix(v7-contract)) — Persistance SQL directe des colonnes pinned, archived et folder_id via HostChats.
+# 7.0.0.3: Lot V7-14 (fix(v7-contract)) — windowed/limit sur GET /{id}; hydratation messages sur GET /share/{share_id}.
+# 7.0.0.2: Lot V7-12 (fix(v7-contract)) — Persistance SQL de pinned, archived et folder_id via HostChats.
 # 7.0.0.1: Lot V7-10 — Création du routeur chats.py (SD3.2b) sans SQL brut ni dépendance Open WebUI.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import time
 import uuid
@@ -43,6 +45,7 @@ from echo_server.chats_service import (
 )
 from echo_server.config import get_runtime_config, update_runtime_config
 from echo_server.constants import ERROR_MESSAGES
+from echo_server.echo.chat_windowing import build_windowed_chat_payload
 
 router = APIRouter()
 
@@ -294,6 +297,23 @@ async def get_shared_chat_by_id(share_id: str, user: Any = Depends(get_verified_
         if str(getattr(shared, "user_id", "")) != str(user.id) and getattr(user, "role", None) != "admin":
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.USER_NOT_FOUND)
     data = dump_record(shared)
+    chat_inner = data.get("chat") if isinstance(data.get("chat"), dict) else {}
+    hist = chat_inner.get("history") if isinstance(chat_inner.get("history"), dict) else {}
+    existing_msgs = hist.get("messages")
+    if chat_id and not existing_msgs:
+        src_chat = await HostChats.get_chat_by_id(chat_id)
+        if src_chat is not None:
+            src_data = dump_record(src_chat)
+            src_inner = copy.deepcopy(src_data.get("chat")) if isinstance(src_data.get("chat"), dict) else {}
+            if data.get("share_mode") is not None:
+                src_inner["share_mode"] = data.get("share_mode")
+            elif chat_inner.get("share_mode") is not None:
+                src_inner["share_mode"] = chat_inner.get("share_mode")
+            data["chat"] = src_inner
+            if not data.get("title"):
+                data["title"] = str(src_data.get("title") or "")
+    elif isinstance(data.get("chat"), dict) and data.get("share_mode") is not None:
+        data["chat"].setdefault("share_mode", data.get("share_mode"))
     return data
 
 
@@ -352,9 +372,23 @@ async def update_chat_view(
 
 
 @router.get("/{id}")
-async def get_chat_by_id(id: str, user: Any = Depends(get_verified_user)) -> dict[str, Any] | None:
+async def get_chat_by_id(
+    id: str,
+    windowed: bool = False,
+    limit: int | None = Query(default=None, ge=1, le=500),
+    user: Any = Depends(get_verified_user),
+) -> dict[str, Any] | None:
     chat = await require_chat_access(id, user, permission="read")
-    return dump_record(chat)
+    data = dump_record(chat)
+    if windowed:
+        data = await asyncio.to_thread(
+            build_windowed_chat_payload,
+            data,
+            user_id=str(getattr(chat, "user_id", user.id)),
+            chat_id=id,
+            limit=limit,
+        )
+    return data
 
 
 @router.post("/{id}")
@@ -535,7 +569,8 @@ async def share_chat_by_id(
     share_mode = body.get("share_mode")
     existing = await HostSharedChats.get_by_chat_id(id)
     if existing is not None:
-        updated = await HostSharedChats.update(str(existing.id), share_mode=share_mode, preserve_mode=share_mode is None)
+        preserve = share_mode is None
+        updated = await HostSharedChats.update(str(existing.id), share_mode=share_mode, preserve_mode=preserve)
         return dump_record(updated or existing)
     created = await HostSharedChats.create(id, str(user.id), share_mode=share_mode)
     return dump_record(created)
