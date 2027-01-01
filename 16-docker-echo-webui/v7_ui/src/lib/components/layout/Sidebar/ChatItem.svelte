@@ -73,6 +73,8 @@
 			}}
 		>
 			<input
+		id="echo-lib-components-layout-sidebar-chatitem-1"
+		name="echo-lib-components-layout-sidebar-chatitem-1"
 				type="text"
 				bind:value={draftTitle}
 				onblur={() => void commitRename()}

@@ -1,6 +1,6 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 7.0.0.1
+// version: 7.0.0.2
 
 import path from 'node:path';
 import adapter from '@sveltejs/adapter-static';
@@ -26,7 +26,11 @@ const config = {
 			'$lib/components/echo': path.join(zoneALibRoot, 'components', 'echo'),
 			'$lib/utils/echo': path.join(zoneALibRoot, 'utils', 'echo'),
 			'$lib/utils/echoPrint': path.join(zoneALibRoot, 'utils', 'echoPrint.ts'),
-			'$lib/utils/remoteKeyboard': path.join(zoneALibRoot, 'utils', 'remoteKeyboard.ts')
+			'$lib/utils/remoteKeyboard': path.join(zoneALibRoot, 'utils', 'remoteKeyboard.ts'),
+			'$lib/components/chat/Settings/LlmAuth.svelte': path.join(zoneALibRoot, 'components', 'chat', 'Settings', 'LlmAuth.svelte'),
+			'$lib/components/chat/Settings/llm_auth': path.join(zoneALibRoot, 'components', 'chat', 'Settings', 'llm_auth'),
+			'$lib/components/admin/Settings/EchoAdminModels.svelte': path.join(zoneALibRoot, 'components', 'admin', 'Settings', 'EchoAdminModels.svelte'),
+			'$lib/components/chat/Messages/EchoCompactionBoundary.svelte': path.join(zoneALibRoot, 'components', 'chat', 'Messages', 'EchoCompactionBoundary.svelte')
 		},
 		version: {
 			name: (() => {

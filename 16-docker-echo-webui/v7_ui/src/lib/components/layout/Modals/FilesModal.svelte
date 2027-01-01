@@ -147,6 +147,8 @@
 						{#each items as item (item.id)}
 							<li class="flex items-center gap-2 rounded-lg border border-gray-200/70 px-3 py-2 text-xs dark:border-gray-800">
 								<input
+		id="echo-lib-components-layout-modals-filesmodal-1"
+		name="echo-lib-components-layout-modals-filesmodal-1"
 									type="checkbox"
 									checked={selectedIds.includes(item.id)}
 									onchange={() => toggle(item.id)}

@@ -131,6 +131,8 @@
 				<div class="space-y-3 text-sm">
 					<label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
 						<input
+		id="echo-lib-components-chat-sharechatmodal-1"
+		name="echo-lib-components-chat-sharechatmodal-1"
 							type="checkbox"
 							checked={shareMode === 'continue'}
 							onchange={(e) =>

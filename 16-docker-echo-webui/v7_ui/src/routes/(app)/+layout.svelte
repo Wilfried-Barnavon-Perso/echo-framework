@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
 	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
 	import { get, type Writable } from 'svelte/store';
@@ -27,6 +27,8 @@
 		type EchoHostComponent
 	} from '$lib/stores/echo/hostComponents';
 	import {
+		echoTabOpenRequest,
+		echoVaultTarget,
 		refreshEchoChannels,
 		refreshEchoLlmCatalog,
 		requestEchoTabOpen,
@@ -34,6 +36,8 @@
 		subscribeEchoWmEvents,
 		type EchoTabKind
 	} from '$lib/stores/echo';
+	import { getTtsCapabilities, synthesizeOpenAISpeech } from '$lib/apis/audio';
+	import type { SettingsTabId } from '$lib/utils/settings-search';
 	import { emptyTabs, type PanelTabs } from '$lib/components/chat/ChatTabs/tabs';
 	import { loadKeybindings, matchesShortcut, Shortcut } from '$lib/shortcuts';
 	import { setAppFontFamily, setHighContrastMode, setTextScale } from '$lib/utils/text-scale';
@@ -50,6 +54,10 @@
 	import Messages from '$lib/components/chat/Messages.svelte';
 	import EchoCloneHud from '$lib/components/echo/EchoCloneHud.svelte';
 	import ConfirmDialog from '$lib/components/chat/ConfirmDialog.svelte';
+	import EchoAutomationModal from '$lib/components/automations/EchoAutomationModal.svelte';
+	import RichTextInputDipBridge from '$lib/components/common/RichTextInputDipBridge.svelte';
+	import EchoSettingsModal from '$lib/components/settings/EchoSettingsModal.svelte';
+	import EchoChangelogModal from '$lib/components/common/EchoChangelogModal.svelte';
 	import { isEmbedWindow } from '$lib/utils/embedWindows';
 
 	let { children }: { children: Snippet } = $props();
@@ -62,9 +70,52 @@
 	let mediaCleanup: (() => void) | null = null;
 
 	let searchOpen = $state(false);
+	let settingsOpen = $state(false);
+	let settingsTab = $state<SettingsTabId>('general');
+	let changelogOpen = $state(false);
 	let navbarTitle = $state('');
 	let tabsState = $state<PanelTabs>(emptyTabs());
 	let embedActionConfirm = $state<{ prompt: string; submit: boolean } | null>(null);
+
+	function openSettings(tab: SettingsTabId = 'general') {
+		settingsTab = tab;
+		settingsOpen = true;
+	}
+
+	async function handleTtsPreview(payload: { text: string; voice: string; rate: number; pitch: number }) {
+		const activeToken = localStorage.getItem('token') ?? '';
+		const res = await synthesizeOpenAISpeech(activeToken, {
+			input: payload.text,
+			voice: payload.voice || undefined,
+			speed: payload.rate,
+			pitch: payload.pitch
+		});
+		const blob = await res.blob();
+		const url = URL.createObjectURL(blob);
+		const audio = new Audio(url);
+		audio.onended = () => URL.revokeObjectURL(url);
+		audio.onerror = () => URL.revokeObjectURL(url);
+		await audio.play();
+	}
+
+	$effect(() => {
+		const req = $echoTabOpenRequest;
+		if (req?.kind === 'echo-vault' && !$page.url.pathname.startsWith('/c/')) {
+			echoVaultTarget.set({
+				openSchema: typeof req.payload?.openSchema === 'string' ? req.payload.openSchema : undefined,
+				ts: Date.now()
+			});
+			echoTabOpenRequest.set(null);
+			void goto('/workspace/vault');
+		}
+	});
+
+	$effect(() => {
+		const tabParam = $page.url.searchParams.get('settings');
+		if (tabParam) {
+			openSettings(tabParam as SettingsTabId);
+		}
+	});
 
 	const isPending = $derived($user?.role === 'pending');
 
@@ -159,11 +210,18 @@
 		}
 	}
 
+	function handleOpenSettingsEvent(event: Event) {
+		const detail = (event as CustomEvent<{ tab?: SettingsTabId }>).detail;
+		openSettings(detail?.tab ?? 'general');
+	}
+
 	onMount(() => {
 		registerEchoHostComponents({
 			Markdown: EchoMarkdown as unknown as EchoHostComponent,
 			Messages: Messages as unknown as EchoHostComponent,
-			NativeDesktop: NativeDesktop as unknown as EchoHostComponent
+			NativeDesktop: NativeDesktop as unknown as EchoHostComponent,
+			AutomationModal: EchoAutomationModal as unknown as EchoHostComponent,
+			RichTextInput: RichTextInputDipBridge as unknown as EchoHostComponent
 		});
 
 		const currentUser = get(user);
@@ -205,6 +263,7 @@
 		}, SHELL_LIMITS.keepAliveMs);
 
 		window.addEventListener('echo:open-tab', handleOpenTab);
+		window.addEventListener('echo:open-settings', handleOpenSettingsEvent);
 		window.addEventListener('echo:channel-invite', handleChannelInvite);
 		window.addEventListener('hashchange', handleCodexHash);
 		window.addEventListener('keydown', handleKeydown);
@@ -213,6 +272,7 @@
 
 		return () => {
 			window.removeEventListener('echo:open-tab', handleOpenTab);
+			window.removeEventListener('echo:open-settings', handleOpenSettingsEvent);
 			window.removeEventListener('echo:channel-invite', handleChannelInvite);
 			window.removeEventListener('hashchange', handleCodexHash);
 			window.removeEventListener('keydown', handleKeydown);
@@ -232,7 +292,11 @@
 	<AccountPending />
 {:else if $user}
 	<div class="flex h-dvh w-full overflow-hidden bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
-		<Sidebar onNewChat={handleNewChat} onOpenSearch={() => (searchOpen = true)} />
+		<Sidebar
+			onNewChat={handleNewChat}
+			onOpenSearch={() => (searchOpen = true)}
+			onOpenSettings={() => openSettings('general')}
+		/>
 		<div class="flex min-w-0 flex-1 flex-col">
 			{#each $banners as banner (banner.id)}
 				<BannerComponent {banner} />
@@ -252,6 +316,13 @@
 	</div>
 	<InboxHost />
 	<SearchModal bind:show={searchOpen} />
+	<EchoSettingsModal
+		bind:show={settingsOpen}
+		initialTab={settingsTab}
+		ttsCapabilitiesLoader={() => getTtsCapabilities(localStorage.getItem('token') ?? '')}
+		ttsPreviewFn={handleTtsPreview}
+	/>
+	<EchoChangelogModal bind:show={changelogOpen} />
 	<EchoCloneHud />
 	{#if embedActionConfirm}
 		<ConfirmDialog

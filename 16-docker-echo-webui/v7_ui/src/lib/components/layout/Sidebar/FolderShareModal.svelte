@@ -119,12 +119,16 @@
 			</div>
 
 			<label class="mb-3 flex items-center gap-2 text-xs text-gray-800 dark:text-gray-200">
-				<input type="checkbox" bind:checked={publicRead} class="size-4 accent-gray-900 dark:accent-white" />
+				<input
+		id="echo-lib-components-layout-sidebar-foldersharemodal-1"
+		name="echo-lib-components-layout-sidebar-foldersharemodal-1" type="checkbox" bind:checked={publicRead} class="size-4 accent-gray-900 dark:accent-white" />
 				<span>{$i18n.t('echo.shell.folders.share_everyone')}</span>
 			</label>
 
 			<div class="mb-3 flex gap-1">
 				<input
+		id="echo-lib-components-layout-sidebar-foldersharemodal-2"
+		name="echo-lib-components-layout-sidebar-foldersharemodal-2"
 					type="search"
 					bind:value={query}
 					oninput={() => void handleSearch()}

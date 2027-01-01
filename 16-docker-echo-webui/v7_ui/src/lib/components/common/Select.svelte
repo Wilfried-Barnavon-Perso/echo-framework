@@ -22,6 +22,8 @@
 </script>
 
 <select
+		id="echo-lib-components-common-select-1"
+		name="echo-lib-components-common-select-1"
 	bind:value
 	{disabled}
 	onchange={() => onchange?.(value)}

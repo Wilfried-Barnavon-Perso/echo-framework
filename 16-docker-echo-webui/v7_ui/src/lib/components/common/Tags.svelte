@@ -40,6 +40,8 @@
 			}}
 		>
 			<input
+		id="echo-lib-components-common-tags-1"
+		name="echo-lib-components-common-tags-1"
 				type="text"
 				bind:value={inputValue}
 				{placeholder}

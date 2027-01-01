@@ -143,6 +143,8 @@
 				</p>
 			{/if}
 			<input
+		id="echo-lib-components-auth-mfamanagement-1"
+		name="echo-lib-components-auth-mfamanagement-1"
 				type="text"
 				bind:value={confirmCode}
 				inputmode="numeric"
@@ -176,6 +178,8 @@
 				</p>
 			{/if}
 			<input
+		id="echo-lib-components-auth-mfamanagement-2"
+		name="echo-lib-components-auth-mfamanagement-2"
 				type="text"
 				bind:value={actionCode}
 				inputmode="numeric"

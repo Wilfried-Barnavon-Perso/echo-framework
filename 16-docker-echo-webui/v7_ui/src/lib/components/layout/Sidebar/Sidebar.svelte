@@ -1,10 +1,10 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
 	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18nInstance } from 'i18next';
 	import { goto } from '$app/navigation';
-	import { chatId, mobile, showSidebar } from '$lib/stores';
+	import { chatId, config, mobile, showSidebar, user } from '$lib/stores';
 	import {
 		chatActiveStates,
 		chats,
@@ -163,6 +163,31 @@
 		</div>
 
 		<SearchInput bind:value={filterQuery} onOpenModal={onOpenSearch} />
+
+		<nav class="flex flex-wrap gap-1 px-2 pb-1 text-[0.7rem]" aria-label="Workspace links">
+			<a
+				href="/workspace/skills"
+				class="rounded-md px-2 py-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+			>
+				{$i18n.t('echo.workspace.title', { defaultValue: 'Espace' })}
+			</a>
+			{#if $config?.features?.enable_automations && ($user?.role === 'admin' || $user?.permissions?.features?.automations)}
+				<a
+					href="/automations"
+					class="rounded-md px-2 py-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+				>
+					{$i18n.t('echo.automations.title', { defaultValue: 'Automations' })}
+				</a>
+			{/if}
+			{#if ($config?.features?.enable_calendar ?? $config?.features?.enable_calendars) && ($user?.role === 'admin' || $user?.permissions?.features?.calendar)}
+				<a
+					href="/calendar"
+					class="rounded-md px-2 py-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+				>
+					{$i18n.t('echo.calendar.title', { defaultValue: 'Calendrier' })}
+				</a>
+			{/if}
+		</nav>
 
 		<div class="min-h-0 flex-1 overflow-y-auto py-1">
 			{#if $echoChannelsList.length > 0 || $echoChannelInvites.length > 0}

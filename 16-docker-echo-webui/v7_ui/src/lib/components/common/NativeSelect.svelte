@@ -24,6 +24,8 @@
 </script>
 
 <select
+		id="echo-lib-components-common-nativeselect-1"
+		name="echo-lib-components-common-nativeselect-1"
 	bind:value
 	{disabled}
 	aria-label={ariaLabel || undefined}

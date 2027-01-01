@@ -37,6 +37,8 @@
 					{#each locales as locale (locale)}
 						<td class="px-2 py-1">
 							<input
+		id="echo-lib-components-common-translationtable-1"
+		name="echo-lib-components-common-translationtable-1"
 								type="text"
 								value={entry.i18n[locale]?.content ?? ''}
 								oninput={(e) => setCell(idx, locale, (e.currentTarget as HTMLInputElement).value)}

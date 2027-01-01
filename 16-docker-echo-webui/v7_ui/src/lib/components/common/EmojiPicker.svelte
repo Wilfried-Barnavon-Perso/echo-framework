@@ -52,6 +52,8 @@
 
 <div class="w-64 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-900">
 	<input
+		id="echo-lib-components-common-emojipicker-1"
+		name="echo-lib-components-common-emojipicker-1"
 		type="search"
 		bind:value={query}
 		placeholder={searchPlaceholder}

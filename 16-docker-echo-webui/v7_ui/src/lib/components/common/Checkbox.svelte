@@ -17,6 +17,7 @@
 
 <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-gray-800 dark:text-gray-200 {disabled ? 'opacity-50' : ''}">
 	<input
+		name="echo-lib-components-common-checkbox-1"
 		type="checkbox"
 		{id}
 		{disabled}

@@ -101,6 +101,7 @@
 						{/if}
 						{#if field.type === 'array'}
 							<select
+		name="echo-lib-components-chat-elicitationdialog-1"
 								{id}
 								multiple
 								required={field.required}
@@ -119,6 +120,7 @@
 							</select>
 						{:else if field.type === 'boolean'}
 							<select
+		name="echo-lib-components-chat-elicitationdialog-2"
 								{id}
 								required={field.required}
 								class="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-850 dark:text-gray-100"
@@ -134,6 +136,7 @@
 							</select>
 						{:else if field.options.length > 0}
 							<select
+		name="echo-lib-components-chat-elicitationdialog-3"
 								{id}
 								required={field.required}
 								class="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-850 dark:text-gray-100"
@@ -150,6 +153,7 @@
 							</select>
 						{:else if field.type === 'number' || field.type === 'integer'}
 							<input
+		name="echo-lib-components-chat-elicitationdialog-4"
 								{id}
 								type="number"
 								required={field.required}
@@ -165,6 +169,7 @@
 							/>
 						{:else}
 							<input
+		name="echo-lib-components-chat-elicitationdialog-5"
 								{id}
 								type={field.format === 'email' || field.format === 'date'
 									? field.format

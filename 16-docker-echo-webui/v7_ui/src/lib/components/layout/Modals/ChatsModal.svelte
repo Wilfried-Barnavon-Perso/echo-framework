@@ -79,7 +79,9 @@
 					>
 						{$i18n.t('echo.shell.modals.import_chats')}
 					</button>
-					<input bind:this={fileInput} type="file" accept=".json,application/json" onchange={(e) => void handleImport(e)} class="hidden" />
+					<input
+		id="echo-lib-components-layout-modals-chatsmodal-1"
+		name="echo-lib-components-layout-modals-chatsmodal-1" bind:this={fileInput} type="file" accept=".json,application/json" onchange={(e) => void handleImport(e)} class="hidden" />
 					<button
 						type="button"
 						onclick={() => void archiveAllChats(getToken()).then(load)}

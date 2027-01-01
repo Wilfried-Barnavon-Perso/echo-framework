@@ -23,6 +23,8 @@
 	{/if}
 	{#if multiline}
 		<textarea
+		id="echo-lib-components-common-localizedfield-1"
+		name="echo-lib-components-common-localizedfield-1"
 			bind:value
 			{placeholder}
 			{disabled}
@@ -31,6 +33,8 @@
 		></textarea>
 	{:else}
 		<input
+		id="echo-lib-components-common-localizedfield-2"
+		name="echo-lib-components-common-localizedfield-2"
 			type="text"
 			bind:value
 			{placeholder}

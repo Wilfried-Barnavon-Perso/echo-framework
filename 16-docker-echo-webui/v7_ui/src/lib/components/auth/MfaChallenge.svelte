@@ -61,6 +61,8 @@
 	{/if}
 
 	<input
+		id="echo-lib-components-auth-mfachallenge-1"
+		name="echo-lib-components-auth-mfachallenge-1"
 		type="text"
 		bind:value={code}
 		autocomplete={useRecovery ? 'off' : 'one-time-code'}

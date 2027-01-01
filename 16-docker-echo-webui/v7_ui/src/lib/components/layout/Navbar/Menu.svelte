@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
@@ -30,6 +30,7 @@
 	} = $props();
 
 	let open = $state(false);
+	let rootEl = $state<HTMLDivElement | null>(null);
 
 	const getToken = () =>
 		typeof localStorage !== 'undefined' ? (localStorage.getItem('token') ?? '') : '';
@@ -61,7 +62,20 @@
 	};
 </script>
 
-<div class="relative">
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && open) {
+			open = false;
+		}
+	}}
+	onclick={(e) => {
+		if (open && rootEl && !rootEl.contains(e.target as Node)) {
+			open = false;
+		}
+	}}
+/>
+
+<div class="relative" bind:this={rootEl}>
 	<button
 		type="button"
 		aria-label={$i18n.t('echo.shell.navbar.menu')}

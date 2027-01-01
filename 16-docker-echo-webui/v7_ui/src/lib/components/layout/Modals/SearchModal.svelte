@@ -102,6 +102,8 @@
 			<div class="flex items-center gap-2 border-b border-gray-200 px-3 py-2.5 dark:border-gray-800">
 				<Icon name="search" className="size-4 text-gray-400" />
 				<input
+		id="echo-lib-components-layout-modals-searchmodal-1"
+		name="echo-lib-components-layout-modals-searchmodal-1"
 					type="search"
 					bind:value={query}
 					oninput={scheduleSearch}

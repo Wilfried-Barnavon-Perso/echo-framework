@@ -94,6 +94,8 @@
 						{$i18n.t('echo.shell.folders.name_label')}
 					</span>
 					<input
+		id="echo-lib-components-layout-sidebar-foldermodal-1"
+		name="echo-lib-components-layout-sidebar-foldermodal-1"
 						type="text"
 						bind:value={name}
 						class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950"
@@ -104,6 +106,8 @@
 						{$i18n.t('echo.shell.folders.system_prompt_label')}
 					</span>
 					<textarea
+		id="echo-lib-components-layout-sidebar-foldermodal-2"
+		name="echo-lib-components-layout-sidebar-foldermodal-2"
 						rows={4}
 						bind:value={systemPrompt}
 						class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-gray-400 dark:border-gray-700 dark:bg-gray-950"

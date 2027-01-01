@@ -187,6 +187,8 @@
 				<li class={item.task ? 'list-none -ml-5 flex items-start gap-2' : ''}>
 					{#if item.task}
 						<input
+		id="echo-lib-components-chat-messages-markdown-markdowntokens-1"
+		name="echo-lib-components-chat-messages-markdown-markdowntokens-1"
 							type="checkbox"
 							checked={item.checked}
 							disabled={readOnlyTasks}

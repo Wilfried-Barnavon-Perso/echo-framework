@@ -16,6 +16,8 @@
 </script>
 
 <select
+		id="echo-lib-components-common-languagemodeselect-1"
+		name="echo-lib-components-common-languagemodeselect-1"
 	bind:value
 	{disabled}
 	aria-label={ariaLabel || undefined}

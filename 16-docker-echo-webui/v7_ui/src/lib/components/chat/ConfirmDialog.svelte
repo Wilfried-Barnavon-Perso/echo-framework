@@ -148,6 +148,8 @@
 
 				{#if input}
 					<textarea
+		id="echo-lib-components-chat-confirmdialog-1"
+		name="echo-lib-components-chat-confirmdialog-1"
 						bind:value={localInput}
 						rows="3"
 						placeholder={inputPlaceholder ||

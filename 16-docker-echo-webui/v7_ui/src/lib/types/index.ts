@@ -22,7 +22,7 @@ export interface EchoHostUser {
 	profile_image_url?: string;
 	gender?: string;
 	permissions?: {
-		features?: { automations?: boolean; [key: string]: unknown };
+		features?: { automations?: boolean; calendar?: boolean; [key: string]: unknown };
 		chat?: { export?: boolean; [key: string]: unknown };
 		[key: string]: unknown;
 	};
@@ -55,6 +55,7 @@ export interface EchoHostConfig {
 		enable_ldap?: boolean;
 		enable_mfa?: boolean;
 		enable_automations?: boolean;
+		enable_calendar?: boolean;
 		enable_channels?: boolean;
 		enable_api_keys?: boolean;
 		enable_web_search?: boolean;

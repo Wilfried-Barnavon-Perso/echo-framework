@@ -1,6 +1,6 @@
 // Copyright (c) 2025-2026 Wilfried BARNAVON
 // SPDX-License-Identifier: Apache-2.0
-// version: 7.0.0.2
+// version: 7.0.0.3
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +21,11 @@ const ZONE_A_PREFIXES: Array<{ prefix: string; target: string }> = [
 	{ prefix: '$lib/utils/remoteKeyboard', target: path.join(zoneALibRoot, 'utils', 'remoteKeyboard.ts') },
 	{ prefix: '$lib/apis/echo', target: path.join(zoneALibRoot, 'apis', 'echo') },
 	{ prefix: '$lib/components/echo', target: path.join(zoneALibRoot, 'components', 'echo') },
-	{ prefix: '$lib/utils/echo', target: path.join(zoneALibRoot, 'utils', 'echo') }
+	{ prefix: '$lib/utils/echo', target: path.join(zoneALibRoot, 'utils', 'echo') },
+	{ prefix: '$lib/components/chat/Settings/LlmAuth.svelte', target: path.join(zoneALibRoot, 'components', 'chat', 'Settings', 'LlmAuth.svelte') },
+	{ prefix: '$lib/components/chat/Settings/llm_auth', target: path.join(zoneALibRoot, 'components', 'chat', 'Settings', 'llm_auth') },
+	{ prefix: '$lib/components/admin/Settings/EchoAdminModels.svelte', target: path.join(zoneALibRoot, 'components', 'admin', 'Settings', 'EchoAdminModels.svelte') },
+	{ prefix: '$lib/components/chat/Messages/EchoCompactionBoundary.svelte', target: path.join(zoneALibRoot, 'components', 'chat', 'Messages', 'EchoCompactionBoundary.svelte') }
 ];
 
 function resolveNodeModuleFile(relPath: string): string | null {

@@ -227,6 +227,8 @@
 							{$i18n.t('echo.ask_user.other', { defaultValue: 'Other' })}
 						</span>
 						<input
+		id="echo-lib-components-chat-askusercard-1"
+		name="echo-lib-components-chat-askusercard-1"
 							type="text"
 							class="min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-900 outline-hidden dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
 							placeholder={$i18n.t('echo.ask_user.other_placeholder', {

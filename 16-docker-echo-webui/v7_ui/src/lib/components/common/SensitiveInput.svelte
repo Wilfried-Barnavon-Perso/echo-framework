@@ -27,6 +27,7 @@
 
 <div class="relative flex w-full items-center">
 	<input
+		name="echo-lib-components-common-sensitiveinput-1"
 		{id}
 		type={revealed ? 'text' : 'password'}
 		bind:value

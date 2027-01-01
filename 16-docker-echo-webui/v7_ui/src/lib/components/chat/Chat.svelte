@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.1 -->
+<!-- Copyright (c) 2025-2026 Wilfried BARNAVON | SPDX-License-Identifier: Apache-2.0 | version: 7.0.0.2 -->
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
@@ -52,7 +52,7 @@
 	import Loader from '$lib/components/common/Loader.svelte';
 	import Messages from './Messages.svelte';
 	import Placeholder from './Placeholder.svelte';
-	import SimpleComposer from './SimpleComposer.svelte';
+	import MessageInput from './MessageInput/MessageInput.svelte';
 	import QueuedMessageItem from './QueuedMessageItem.svelte';
 	import TaskList, { type TaskListItem } from './TaskList.svelte';
 	import AskUserCard from './AskUserCard.svelte';
@@ -492,7 +492,7 @@
 		<div class="flex min-h-0 flex-1 items-center justify-center">
 			<Placeholder selectedModels={$models} temporaryChatEnabled={$temporaryChatEnabled}>
 				{#snippet composer()}
-					<SimpleComposer bind:prompt {generating} onSubmit={(t) => void sendPrompt(t)} onStop={stopGeneration} />
+					<MessageInput chatId={currentChatId} bind:prompt {generating} canTemporary={true} temporaryEnabled={$temporaryChatEnabled} canSideChat={Boolean(currentChatId)} onSubmit={(t) => void sendPrompt(t)} onStop={stopGeneration} onTemporary={() => temporaryChatEnabled.update((v) => !v)} onSideChat={() => window.dispatchEvent(new CustomEvent('echo:open-tab', { detail: { chatId: currentChatId, tab: 'echo-side-chat' } }))} onSettings={() => window.dispatchEvent(new CustomEvent('echo:open-settings', { detail: { tab: 'general' } }))} />
 				{/snippet}
 			</Placeholder>
 		</div>
@@ -566,7 +566,7 @@
 					{/each}
 				</div>
 			{/if}
-			<SimpleComposer bind:prompt {generating} onSubmit={(t) => void sendPrompt(t)} onStop={stopGeneration} />
+			<MessageInput chatId={currentChatId} bind:prompt {generating} canFork={Boolean(currentChatId && isSavedChatId(currentChatId))} forkDisabled={generating} canCompact={Boolean(currentChatId && isSavedChatId(currentChatId))} compactDisabled={generating} canSideChat={Boolean(currentChatId)} onSubmit={(t) => void sendPrompt(t)} onStop={stopGeneration} onFork={() => void handleFork(history.currentId ?? '')} onCompact={() => void sendPrompt('/compact')} onSideChat={() => window.dispatchEvent(new CustomEvent('echo:open-tab', { detail: { chatId: currentChatId, tab: 'echo-side-chat' } }))} onSettings={() => window.dispatchEvent(new CustomEvent('echo:open-settings', { detail: { tab: 'general' } }))} />
 		</div>
 	{/if}
 </div>

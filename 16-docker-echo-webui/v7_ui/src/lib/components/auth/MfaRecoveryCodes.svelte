@@ -68,7 +68,9 @@
 	</div>
 	{#if onConfirmed}
 		<label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-			<input type="checkbox" bind:checked={saved} class="size-4 accent-gray-900 dark:accent-white" />
+			<input
+		id="echo-lib-components-auth-mfarecoverycodes-1"
+		name="echo-lib-components-auth-mfarecoverycodes-1" type="checkbox" bind:checked={saved} class="size-4 accent-gray-900 dark:accent-white" />
 			<span>{$i18n.t('echo.shell.mfa.recovery_saved_confirm')}</span>
 		</label>
 		<button

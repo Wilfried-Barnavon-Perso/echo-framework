@@ -87,6 +87,8 @@
 					{/if}
 				</button>
 				<input
+		id="echo-lib-components-layout-sidebar-userstatusmodal-1"
+		name="echo-lib-components-layout-sidebar-userstatusmodal-1"
 					type="text"
 					bind:value={statusMessage}
 					placeholder={$i18n.t('echo.shell.user_menu.status_placeholder')}

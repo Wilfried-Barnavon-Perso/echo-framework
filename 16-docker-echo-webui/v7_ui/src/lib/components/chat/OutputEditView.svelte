@@ -17,6 +17,8 @@
 
 <div class="w-full rounded-2xl border border-gray-200 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-900">
 	<textarea
+		id="echo-lib-components-chat-outputeditview-1"
+		name="echo-lib-components-chat-outputeditview-1"
 		bind:value={content}
 		rows="4"
 		class="w-full resize-y rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-hidden dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"

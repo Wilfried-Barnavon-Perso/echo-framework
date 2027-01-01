@@ -99,6 +99,8 @@
 				}}
 			>
 				<input
+		id="echo-lib-components-layout-navbar-navbar-1"
+		name="echo-lib-components-layout-navbar-navbar-1"
 					type="text"
 					bind:value={draftTitle}
 					onblur={() => void commitTitle()}

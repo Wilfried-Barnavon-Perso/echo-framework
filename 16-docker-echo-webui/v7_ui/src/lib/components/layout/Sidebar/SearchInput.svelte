@@ -23,6 +23,8 @@
 <div class="relative flex items-center px-2 py-1">
 	<Icon name="search" className="pointer-events-none absolute left-4 size-3.5 text-gray-400" />
 	<input
+		id="echo-lib-components-layout-sidebar-searchinput-1"
+		name="echo-lib-components-layout-sidebar-searchinput-1"
 		type="search"
 		bind:value
 		oninput={() => onInput?.(value)}

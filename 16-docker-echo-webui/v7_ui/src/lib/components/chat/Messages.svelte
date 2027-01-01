@@ -14,7 +14,7 @@
 		type TreeIndex
 	} from '$lib/utils/windowedHistory';
 	import Loader from '$lib/components/common/Loader.svelte';
-	import EchoCompactionBoundary from '../../../../../src/lib/components/chat/Messages/EchoCompactionBoundary.svelte';
+	import EchoCompactionBoundary from '$lib/components/chat/Messages/EchoCompactionBoundary.svelte';
 	import ChatPlaceholder from './ChatPlaceholder.svelte';
 	import Message from './Message.svelte';
 

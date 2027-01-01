@@ -407,6 +407,8 @@
 		<FrameCanvas bind:this={frames} />
 	</div>
 	<input
+		id="echo-lib-components-desktop-nativedesktop-1"
+		name="echo-lib-components-desktop-nativedesktop-1"
 		bind:this={touchInput}
 		type="text"
 		autocomplete="off"

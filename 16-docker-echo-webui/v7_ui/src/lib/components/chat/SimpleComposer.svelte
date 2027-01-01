@@ -51,6 +51,8 @@
 	}}
 >
 	<textarea
+		id="echo-lib-components-chat-simplecomposer-1"
+		name="echo-lib-components-chat-simplecomposer-1"
 		bind:this={textareaEl}
 		bind:value={prompt}
 		rows="1"

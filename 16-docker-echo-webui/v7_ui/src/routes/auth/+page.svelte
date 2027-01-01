@@ -138,6 +138,8 @@
 						<label class="flex flex-col gap-1 text-xs font-medium">
 							<span>{$i18n.t('echo.shell.auth.name')}</span>
 							<input
+		id="echo-routes-auth-page-1"
+		name="echo-routes-auth-page-1"
 								type="text"
 								bind:value={name}
 								required
@@ -149,6 +151,8 @@
 					<label class="flex flex-col gap-1 text-xs font-medium">
 						<span>{mode === 'ldap' ? $i18n.t('echo.shell.auth.username') : $i18n.t('echo.shell.auth.email')}</span>
 						<input
+		id="echo-routes-auth-page-2"
+		name="echo-routes-auth-page-2"
 							type={mode === 'ldap' ? 'text' : 'email'}
 							bind:value={email}
 							required

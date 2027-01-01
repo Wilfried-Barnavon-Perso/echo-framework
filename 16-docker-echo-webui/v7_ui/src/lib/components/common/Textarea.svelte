@@ -16,6 +16,7 @@
 </script>
 
 <textarea
+	name="echo-lib-components-common-textarea-1"
 	{id}
 	bind:value
 	{placeholder}
