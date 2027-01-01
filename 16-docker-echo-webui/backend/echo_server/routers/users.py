@@ -3,16 +3,21 @@
 """
 title: ECHO V7 Users Router (/api/v1/users)
 author: Wilfried BARNAVON
-version: 7.0.0.2
-description: 29 routes REST minces de gestion des utilisateurs sans groups, avec arrêt des tâches sur DELETE (Étage 3).
+version: 7.0.0.3
+description: 29 routes REST minces utilisateurs sans groups, avec arrêt des tâches sur DELETE (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
-# 7.0.0.2: Porte #3 smoke fix — Conversion HostRecord -> dict sur /user/{settings,info,variables} et fallback avatar valide sur /{user_id}/profile/image.
+# 7.0.0.3: Lot V7-15 (fix(v7-contract)) — Avatars genrés ECHO PNG réels, data-URI base64 et repli PNG 32x32 valide.
+# 7.0.0.2: Porte #3 smoke fix — Conversion HostRecord -> dict sur /user/{settings,info,variables} et fallback avatar.
 # 7.0.0.1: Lot V7-09 — Création du routeur users.py (29 routes, groups=[], DELETE avec stop_item_tasks).
 
 from __future__ import annotations
 
+import base64
+import struct
+import zlib
+from pathlib import Path
 from typing import Any
 
 from echo_host_store import HostApiKeys, HostAuths, HostConfig, HostOAuthSessions, HostUsers
@@ -24,7 +29,9 @@ from echo_server import env
 from echo_server.auth import get_admin_user, get_password_hash, get_verified_user
 from echo_server.auth_service import delete_user_with_task_stop, get_user_permissions, rotate_user_api_key
 from echo_server.config import update_runtime_config
-from echo_server.constants import ERROR_MESSAGES, USER_PERMISSIONS_DEFAULTS
+from echo_server.constants import ERROR_MESSAGES, PROFILE_IMAGE_ALLOWED_MIME_TYPES, USER_PERMISSIONS_DEFAULTS
+from echo_server.echo.identity_bridge import GENDER_AVATAR_FILES, normalize_gender
+from echo_server.echo.runtime import get_echo_plugin_root
 
 router = APIRouter()
 
@@ -48,7 +55,11 @@ def _dump_user(rec: Any, *, include_email: bool = True) -> dict[str, Any]:
     elif isinstance(rec, dict):
         data = dict(rec)
     else:
-        data = {k: getattr(rec, k, None) for k in ("id", "name", "email", "role", "profile_image_url", "gender", "last_active_at", "created_at", "updated_at")}
+        fields = (
+            "id", "name", "email", "role", "profile_image_url",
+            "gender", "last_active_at", "created_at", "updated_at",
+        )
+        data = {k: getattr(rec, k, None) for k in fields}
     if not include_email:
         data.pop("email", None)
     return data
@@ -222,21 +233,81 @@ async def get_user_oauth_sessions(user_id: str, user: Any = Depends(get_admin_us
     return [{"id": s.id, "provider": s.provider, "expires_at": s.expires_at} for s in (sessions or [])]
 
 
+_FALLBACK_AVATAR_PNG: bytes | None = None
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def _build_fallback_avatar_png() -> bytes:
+    """Génère un PNG 32x32 RGBA valide (cercle neutre indigo) mis en cache en mémoire."""
+    global _FALLBACK_AVATAR_PNG
+    if _FALLBACK_AVATAR_PNG is not None:
+        return _FALLBACK_AVATAR_PNG
+    size = 32
+    center = (size - 1) / 2.0
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        for x in range(size):
+            dist = ((x - center) ** 2 + (y - center) ** 2) ** 0.5
+            if dist <= 14.0:
+                rows.extend((99, 102, 241, 255))
+            else:
+                rows.extend((0, 0, 0, 0))
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=6)
+    _FALLBACK_AVATAR_PNG = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+    return _FALLBACK_AVATAR_PNG
+
+
+def _decode_avatar_data_uri(url: str) -> tuple[bytes, str] | None:
+    if not url.startswith("data:image/") or ";base64," not in url:
+        return None
+    header, b64_part = url.split(",", 1)
+    mime = header[5:].split(";", 1)[0].strip().lower()
+    if mime not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+        return None
+    try:
+        raw = base64.b64decode(b64_part, validate=True)
+        return (raw, mime) if raw else None
+    except Exception:
+        return None
+
+
 @router.get("/{user_id}/profile/image")
 async def get_user_profile_image(user_id: str) -> Response:
-    for candidate in (
+    rec = await HostUsers.get_user_by_id(user_id)
+    profile_url = str(getattr(rec, "profile_image_url", "") or "").strip() if rec is not None else ""
+    decoded = _decode_avatar_data_uri(profile_url)
+    if decoded is not None:
+        return Response(content=decoded[0], media_type=decoded[1])
+
+    avatar_name = GENDER_AVATAR_FILES[normalize_gender(getattr(rec, "gender", None) if rec is not None else None)]
+    plugin_root = get_echo_plugin_root()
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = (
+        env.STATIC_DIR / avatar_name,
+        env.FRONTEND_BUILD_DIR / "static" / avatar_name,
+        plugin_root / "echo-images" / avatar_name,
+        plugin_root / "_assets" / "images" / avatar_name,
+        repo_root / "_assets" / "images" / avatar_name,
         env.STATIC_DIR / "user.png",
         env.FRONTEND_BUILD_DIR / "static" / "user.png",
         env.FRONTEND_BUILD_DIR / "static" / "favicon.png",
         env.STATIC_DIR / "favicon.png",
-    ):
+    )
+    for candidate in candidates:
         if candidate.is_file():
             return FileResponse(candidate, media_type="image/png")
-    # 1x1 transparent PNG fallback when static avatar asset is absent.
-    return Response(
-        content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82",
-        media_type="image/png",
-    )
+    return Response(content=_build_fallback_avatar_png(), media_type="image/png")
 
 
 @router.get("/{user_id}/active")
@@ -260,7 +331,11 @@ async def delete_user_api_key(user_id: str, user: Any = Depends(get_admin_user))
 
 
 @router.post("/{user_id}/update")
-async def post_update_user(user_id: str, form_data: UserUpdateForm, user: Any = Depends(get_admin_user)) -> dict[str, Any]:
+async def post_update_user(
+    user_id: str,
+    form_data: UserUpdateForm,
+    user: Any = Depends(get_admin_user),
+) -> dict[str, Any]:
     target = await HostUsers.get_user_by_id(user_id)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.USER_NOT_FOUND)

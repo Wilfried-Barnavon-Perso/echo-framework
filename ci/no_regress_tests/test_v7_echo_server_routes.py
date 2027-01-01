@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Full ASGI Routes, Sovereign Mounts & Gate 2 Tests (Lot V7-10)
 author: Wilfried BARNAVON
-version: 7.0.0.2
+version: 7.0.0.3
 description: Tests d'intégration réels echo_server (httpx.ASGITransport, WS TestClient, V6/EBKP1, AST).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.3: Lot V7-15 (fix(v7-contract)) — Renforce l'assertion avatar PNG réel (> 1000 octets) dans test_03.
 # 7.0.0.2: Lot V7-14 (fix(v7-contract)) — Ajoute test_09_chat_windowed_payload et test_10_shared_chat_payload.
 # 7.0.0.1: Lot V7-10 — Suite Porte #2 (403, chats/files/tools, 19 montages, WS v2, V6/EBKP1, AST).
 
@@ -367,6 +368,8 @@ class TestV7EchoServerRoutes(unittest.IsolatedAsyncioTestCase):
             r_uimg = await client.get(f"/api/v1/users/{admin_id}/profile/image")
             self.assertEqual(r_uimg.status_code, 200, r_uimg.text)
             self.assertEqual(r_uimg.headers.get("content-type"), "image/png")
+            self.assertTrue(r_uimg.content.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertGreater(len(r_uimg.content), 1000)
 
             r_db = await client.get("/api/v1/utils/db/download", headers=hdr)
             self.assertEqual(r_db.status_code, 200, r_db.text)

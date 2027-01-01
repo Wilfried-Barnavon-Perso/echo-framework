@@ -37,7 +37,7 @@
 - `routers/auths.py` (`v7.0.0.1`) : `23` routes `/api/v1/auths/*` (`8×403` SSO, `/signout` `200`).
 - `routers/sessions.py` (`v7.0.0.1`) : `8` routes PKCE loopback.
 - `routers/mfa.py` (`v7.0.0.1`) : `8` routes TOTP/recovery.
-- `routers/users.py` (`v7.0.0.2`) : `29` routes utilisateurs (sans `groups`, dict plain sur `/user/{settings,info,variables}` et fallback avatar PNG).
+- `routers/users.py` (`v7.0.0.3`) : `29` routes utilisateurs (sans `groups`, dict plain sur `/user/{settings,info,variables}`, avatars genrés PNG réels, data-URI base64 et repli PNG `32×32`).
 - `routers/chats.py` (`v7.0.0.3`) : `56` routes chats/views/params/resolve/unarchive (setters SQL `pinned`/`archived`/`folder_id`, `windowed`/`limit` sur `GET /{id}`, hydratation `chat`/`share_mode` sur `GET /share/{share_id}`).
 - `routers/files.py` (`v7.0.0.1`) : `17` routes fichiers + `office-preview` + streaming.
 - `routers/folders.py` (`v7.0.0.1`) : `11` routes dossiers (`403` `share_mode`, `stop_item_tasks`).
