@@ -3,11 +3,12 @@
 """
 title: ECHO V7 Users Router (/api/v1/users)
 author: Wilfried BARNAVON
-version: 7.0.0.1
+version: 7.0.0.2
 description: 29 routes REST minces de gestion des utilisateurs sans groups, avec arrêt des tâches sur DELETE (Étage 3).
 """
 # Règle : Conserver uniquement les 5 dernières versions dans l'historique.
 # Historique des versions :
+# 7.0.0.2: Porte #3 smoke fix — Conversion HostRecord -> dict sur /user/{settings,info,variables} et fallback avatar valide sur /{user_id}/profile/image.
 # 7.0.0.1: Lot V7-09 — Création du routeur users.py (29 routes, groups=[], DELETE avec stop_item_tasks).
 
 from __future__ import annotations
@@ -116,16 +117,26 @@ async def get_default_permissions_schema(user: Any = Depends(get_admin_user)) ->
     return USER_PERMISSIONS_DEFAULTS
 
 
+def _to_plain_dict(val: Any) -> dict[str, Any]:
+    if val is None:
+        return {}
+    if hasattr(val, "model_dump"):
+        return val.model_dump()
+    if isinstance(val, dict):
+        return dict(val)
+    return {}
+
+
 @router.get("/user/settings")
 async def get_user_settings(user: Any = Depends(get_verified_user)) -> dict[str, Any] | None:
     rec = await HostUsers.get_user_by_id(str(user.id))
-    return getattr(rec, "settings", None) if rec else None
+    return _to_plain_dict(getattr(rec, "settings", None)) if rec else None
 
 
 @router.post("/user/settings/update")
 async def post_user_settings(payload: dict[str, Any], user: Any = Depends(get_verified_user)) -> dict[str, Any]:
     rec = await HostUsers.update_user_settings_by_id(str(user.id), payload)
-    return getattr(rec, "settings", payload) if rec else payload
+    return _to_plain_dict(getattr(rec, "settings", payload)) if rec else payload
 
 
 @router.get("/user/status")
@@ -152,26 +163,26 @@ async def post_user_status(payload: dict[str, Any], user: Any = Depends(get_veri
 @router.get("/user/info")
 async def get_user_info(user: Any = Depends(get_verified_user)) -> dict[str, Any] | None:
     rec = await HostUsers.get_user_by_id(str(user.id))
-    return getattr(rec, "info", None) if rec else None
+    return _to_plain_dict(getattr(rec, "info", None)) if rec else None
 
 
 @router.post("/user/info/update")
 async def post_user_info(payload: dict[str, Any], user: Any = Depends(get_verified_user)) -> dict[str, Any] | None:
     rec = await HostUsers.update_user_by_id(str(user.id), {"info": payload})
-    return getattr(rec, "info", payload) if rec else payload
+    return _to_plain_dict(getattr(rec, "info", payload)) if rec else payload
 
 
 @router.get("/user/variables")
 async def get_user_variables(user: Any = Depends(get_verified_user)) -> dict[str, Any]:
     rec = await HostUsers.get_user_by_id(str(user.id))
-    info = getattr(rec, "info", None) or {}
-    return {"variables": info.get("variables", {}) if isinstance(info, dict) else {}}
+    info = _to_plain_dict(getattr(rec, "info", None))
+    return {"variables": info.get("variables", {}) if isinstance(info.get("variables"), dict) else {}}
 
 
 @router.post("/user/variables/update")
 async def post_user_variables(form_data: UserVariablesForm, user: Any = Depends(get_verified_user)) -> dict[str, Any]:
     rec = await HostUsers.get_user_by_id(str(user.id))
-    info = dict(getattr(rec, "info", None) or {}) if rec else {}
+    info = _to_plain_dict(getattr(rec, "info", None)) if rec else {}
     info["variables"] = {str(k): str(v) for k, v in form_data.variables.items()}
     await HostUsers.update_user_by_id(str(user.id), {"info": info})
     return {"variables": info["variables"]}
@@ -213,10 +224,19 @@ async def get_user_oauth_sessions(user_id: str, user: Any = Depends(get_admin_us
 
 @router.get("/{user_id}/profile/image")
 async def get_user_profile_image(user_id: str) -> Response:
-    fallback = env.STATIC_DIR / "user.png"
-    if fallback.is_file():
-        return FileResponse(fallback, media_type="image/png")
-    return Response(status_code=status.HTTP_404_NOT_FOUND)
+    for candidate in (
+        env.STATIC_DIR / "user.png",
+        env.FRONTEND_BUILD_DIR / "static" / "user.png",
+        env.FRONTEND_BUILD_DIR / "static" / "favicon.png",
+        env.STATIC_DIR / "favicon.png",
+    ):
+        if candidate.is_file():
+            return FileResponse(candidate, media_type="image/png")
+    # 1x1 transparent PNG fallback when static avatar asset is absent.
+    return Response(
+        content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82",
+        media_type="image/png",
+    )
 
 
 @router.get("/{user_id}/active")

@@ -355,6 +355,14 @@ class TestV7EchoServerRoutes(unittest.IsolatedAsyncioTestCase):
             r_mimg = await client.get("/api/v1/models/model/profile/image?id=unknown", headers=hdr)
             self.assertIn(r_mimg.status_code, (200, 302, 307), r_mimg.status_code)
 
+            r_uset = await client.get("/api/v1/users/user/settings", headers=hdr)
+            self.assertEqual(r_uset.status_code, 200, r_uset.text)
+            self.assertIsInstance(r_uset.json(), dict)
+
+            r_uimg = await client.get(f"/api/v1/users/{admin_id}/profile/image")
+            self.assertEqual(r_uimg.status_code, 200, r_uimg.text)
+            self.assertEqual(r_uimg.headers.get("content-type"), "image/png")
+
             r_db = await client.get("/api/v1/utils/db/download", headers=hdr)
             self.assertEqual(r_db.status_code, 200, r_db.text)
             self.assertTrue(r_db.content.startswith(b"SQLite format 3\x00"))
